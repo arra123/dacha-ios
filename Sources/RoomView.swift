@@ -319,6 +319,7 @@ struct RoomScreen: View {
     @State private var deleting = false
     @State private var reshoot = false
     @State private var name = ""
+    @StateObject private var page = WebPage()
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -326,17 +327,8 @@ struct RoomScreen: View {
             content(draft)
                 .navigationTitle(outbox.names[id] ?? draft.title).navigationBarTitleDisplayMode(.inline)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                .toolbar {
-                    Menu {
-                        Button("Переименовать") {
-                            name = draft.title
-                            renaming = true
-                        }
-                        if draft.layer == "scan", Device.canScan { Button("Переснять") { reshoot = true } }
-                        Button("Удалить с телефона", role: .destructive) { deleting = true }
-                    } label: { Image(systemName: "ellipsis.circle") }
-                    .accessibilityLabel("Действия")
-                }
+                .toolbar { actions(draft) { Image(systemName: "ellipsis.circle") } }
+                .toolbar(onSite(draft) ? .hidden : .automatic, for: .navigationBar)
                 .fullScreenCover(isPresented: $reshoot) {
                     RoomScanScreen { new in
                         reshoot = false
@@ -369,6 +361,24 @@ struct RoomScreen: View {
         }
     }
 
+    private func actions<L: View>(_ draft: ScanDraft, @ViewBuilder label: () -> L) -> some View {
+        Menu {
+            Button("Переименовать") {
+                name = draft.title
+                renaming = true
+            }
+            if draft.layer == "scan", Device.canScan { Button("Переснять") { reshoot = true } }
+            Button("Удалить с телефона", role: .destructive) { deleting = true }
+        } label: { label() }
+        .accessibilityLabel("Действия")
+    }
+
+    /// Комната уже на сайте: открываем её во весь экран.
+    private func onSite(_ draft: ScanDraft) -> Bool {
+        account.invite != nil && !isUITest && !offline && outbox.placed(id) && !drafts.working.contains(id) && draft.queued == true
+            && draft.lines.contains { $0.layer == "walls" && $0.kind == "box" }
+    }
+
     @ViewBuilder
     private func content(_ draft: ScanDraft) -> some View {
         if drafts.working.contains(id) {
@@ -380,12 +390,22 @@ struct RoomScreen: View {
                     await outbox.flush(account, now: true)
                 }
             }
-        } else if let invite = account.invite, !isUITest, !offline, outbox.placed(id),
-                  draft.lines.contains(where: { $0.layer == "walls" && $0.kind == "box" }) {
+        } else if let invite = account.invite, onSite(draft) {
             // скан, план, 3D, размеры и электрика живут на сайте: там их можно менять без обновления приложения
-            WebModel(invite: invite, name: account.name, simple: true, real: id) { _ in offline = true }
-                .id(outbox.reals.contains(id)).ignoresSafeArea(edges: .bottom)
-                .safeAreaInset(edge: .top, spacing: 0) { sendingLine }
+            WebModel(invite: invite, name: account.name, simple: true, real: id, page: page) { _ in offline = true }
+                .id(outbox.reals.contains(id)).ignoresSafeArea()
+                .overlay(alignment: .top) {
+                    VStack(spacing: 8) {
+                        HStack {
+                            MapButton(icon: "chevron.left", label: "Назад") { page.back { dismiss() } }
+                            Spacer()
+                            actions(draft) { MapCircle(icon: "ellipsis") }
+                        }
+                        .padding(.horizontal, 16)
+                        sendingLine
+                    }
+                    .padding(.top, 8)
+                }
         } else if draft.lines.isEmpty {
             CaptureStatus(title: draft.layer == "terrain" ? "Участок снят" : "Съёмка готова",
                           detail: outbox.problem(id) ?? outbox.state(id) ?? "Сохранено на сервере")

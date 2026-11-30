@@ -115,7 +115,9 @@ final class FlowTests: XCTestCase {
         if !retry.waitForExistence(timeout: 15) { shot("10-сбой") }
         wait(retry, "понятная ошибка без связи")
         shot("10-дом-без-связи")
-        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertFalse(app.navigationBars["Дом"].exists, "план во весь экран, без шапки")
+        XCTAssertTrue(app.buttons["Назад"].isHittable, "без связи можно выйти")
+        app.buttons["Назад"].tap()
         wait(app.buttons["Снять комнату"], "назад на главный")
     }
 

@@ -135,7 +135,8 @@ struct Invite {
     func webURL(simple: Bool, real: String? = nil) -> URL {
         var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         c.path = simple ? "/" : "/edit"
-        if simple { c.query = "app=1" + (real.map { "&real=\($0)" } ?? "") }
+        // app=2: страница во весь экран, шапки нет, «назад» рисует приложение
+        if simple { c.query = "app=2" + (real.map { "&real=\($0)" } ?? "") }
         c.fragment = "k=\(key)"
         return c.url!
     }

@@ -299,11 +299,16 @@ struct ModelScreen: View {
     @EnvironmentObject private var account: Account
     @State private var attempt = 0
     @State private var problem: String?
+    @StateObject private var page = WebPage()
+    @Environment(\.dismiss) private var dismiss
+    /// Дом и план открываются во весь экран, задания и редактор остаются с обычной шапкой.
+    private var full: Bool { simple && !tasks }
 
     var body: some View {
         if let invite = account.invite {
             ZStack {
-                WebModel(invite: invite, name: account.name, simple: simple, real: real, tasks: tasks) { problem = $0 }.id(attempt).ignoresSafeArea(edges: .bottom)
+                WebModel(invite: invite, name: account.name, simple: simple, real: real, tasks: tasks, page: page) { problem = $0 }
+                    .id(attempt).ignoresSafeArea(edges: full ? .all : .bottom)
                 if let problem {
                     VStack(spacing: 16) {
                         Text(problem).multilineTextAlignment(.center)
@@ -317,7 +322,60 @@ struct ModelScreen: View {
                 }
             }
             .navigationTitle(tasks ? "Задания" : simple ? "Дом" : "Редактор").navigationBarTitleDisplayMode(.inline)
+            .toolbar(full ? .hidden : .automatic, for: .navigationBar)
+            .overlay(alignment: .topLeading) {
+                if full { MapButton(icon: "chevron.left", label: "Назад") { page.back { dismiss() } }.padding(.leading, 16).padding(.top, 8) }
+            }
         }
+    }
+}
+
+/// Кнопка «назад» живёт в приложении: выйти можно, даже если страница не загрузилась или зависла.
+@MainActor
+final class WebPage: ObservableObject {
+    weak var web: WKWebView?
+    private var asking = false
+
+    /// Сначала страница сама возвращается на шаг: из комнаты в дом, из дома на участок. Если дальше некуда или ответа нет, закрываем экран.
+    func back(close: @escaping () -> Void) {
+        guard let web, !asking else { return close() }   // второе нажатие, пока страница молчит, закрывает сразу
+        asking = true
+        var answered = false
+        let finish: @MainActor (Bool) -> Void = { [weak self] handled in
+            guard !answered else { return }
+            answered = true
+            self?.asking = false
+            if !handled { close() }
+        }
+        web.evaluateJavaScript("!!(window.dachaBack && window.dachaBack())") { value, _ in
+            let handled = value as? Bool ?? false
+            Task { @MainActor in finish(handled) }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            finish(false)
+        }
+    }
+}
+
+/// Круглая кнопка поверх карты.
+struct MapCircle: View {
+    let icon: String
+
+    var body: some View {
+        Image(systemName: icon).font(.system(size: 19, weight: .semibold)).foregroundStyle(.black)
+            .frame(width: 48, height: 48).background(.white, in: Circle())
+            .shadow(color: .black.opacity(0.18), radius: 8, y: 2).contentShape(Circle())
+    }
+}
+
+struct MapButton: View {
+    let icon: String
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { MapCircle(icon: icon) }.buttonStyle(.plain).accessibilityLabel(label)
     }
 }
 
@@ -353,6 +411,7 @@ struct WebModel: UIViewRepresentable {
     let simple: Bool
     let real: String?
     var tasks = false
+    var page: WebPage?
     let failed: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(page: tasks ? invite.tasksURL : invite.webURL(simple: simple, real: real), invite: invite, failed: failed) }
@@ -369,6 +428,7 @@ struct WebModel: UIViewRepresentable {
         web.scrollView.isScrollEnabled = tasks   // задания это обычный длинный список, модель крутят пальцем
         web.scrollView.contentInsetAdjustmentBehavior = .never
         context.coordinator.main = web
+        page?.web = web
         context.coordinator.watch()
         web.load(URLRequest(url: context.coordinator.page))
         return web
