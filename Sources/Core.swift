@@ -567,6 +567,12 @@ struct API {
     func reals() async throws -> [String] { try await get("api/reals") }
     func scans() async throws -> [String] { try await get("api/scans") }
 
+    /// Новое название съёмки видно и на сайте.
+    func rename(_ id: String, _ name: String) async throws {
+        struct Name: Encodable { let name: String }
+        _ = try await send("api/scan/\(id)/name", "POST", Name(name: name))
+    }
+
     private struct Uploaded: Decodable { let sha256: String }
 
     /// Сервер сверяет контрольную сумму. Если файл с таким id уже есть, сверяем её сами.
@@ -579,9 +585,10 @@ struct API {
         let begun: ChunkState? = try? await get("api/chunk", query: [URLQueryItem(name: "id", value: id), URLQueryItem(name: "sha256", value: sum)])
         let key = "\(invite.base.host ?? "")|\(id)"
         let visible = await Self.onScreen
-        if let begun, begun.done || (visible && (begun.have > 0 || Uploader.broken)) {
+        // приложение открыто: куски надёжнее фоновой службы. Фоновую берём, только если приложение свернули
+        if let begun, begun.done || visible {
             if !begun.done { await Uploader.shared.abort(key) }
-            return try await chunks(file, id: id, name: name, sum: sum, progress: progress)
+            do { return try await chunks(file, id: id, name: name, sum: sum, progress: progress) } catch is Hidden {}
         }
         let answer: Uploader.Answer
         let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
@@ -601,11 +608,14 @@ struct API {
                 stall.moved(p)
                 progress(p)
             }
-        } catch let error as URLError where Uploader.refused(error) || stall.stuck || error.code == .cancelled {
+        } catch let error as URLError {
+            // сервер только что отвечал, а фоновая служба отказала: верим серверу, а не ей
+            let back = await Self.onScreen
+            guard Uploader.refused(error) || stall.stuck || error.code == .cancelled || (back && begun != nil) else { throw error }
             // система отказала, отменила отправку (приложение закрывали) или зависла: отправляем кусками, пока приложение открыто
             watch.cancel()
             if Uploader.refused(error) { Uploader.broken = true }
-            return try await chunks(file, id: id, name: name, sum: sum, progress: progress)
+            do { return try await chunks(file, id: id, name: name, sum: sum, progress: progress) } catch is Hidden { throw error }
         }
         try check(answer.data, status: answer.status)
         guard try JSONDecoder().decode(Uploaded.self, from: answer.data).sha256 == sum else {
@@ -613,6 +623,8 @@ struct API {
         }
     }
 
+    /// Приложение свернули: остаток файла отдаём фоновой службе.
+    private struct Hidden: Error {}
     @MainActor private static var onScreen: Bool { UIApplication.shared.applicationState == .active }
 
     /// Отправка кусками, размер подбираем по скорости. После обрыва или перезапуска продолжаем с того места, докуда сервер уже записал.
@@ -628,6 +640,7 @@ struct API {
         var fails = 0, step = 256_000
         while !state.done {
             try Task.checkCancellation()
+            guard await Self.onScreen else { throw Hidden() }
             progress(Double(state.have) / Double(size))
             do {
                 try reader.seek(toOffset: UInt64(min(state.have, size)))
@@ -936,6 +949,11 @@ final class Outbox: ObservableObject {
             out[id] = main.answer.isEmpty ? replies.map(\.answer).first { !$0.isEmpty } ?? "" : main.answer
         }
         if out != answers { answers = out }
+    }
+
+    func rename(_ id: String, _ name: String, _ account: Account) async {
+        guard !isUITest, placed(id), let invite = account.invite else { return }
+        do { try await API(invite: invite, author: account.name).rename(id, name) } catch { errors[id] = "Название на сайте не поменялось: \(text(error))" }
     }
 
     func loadExtra(_ id: String, _ account: Account) async {

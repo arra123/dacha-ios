@@ -83,6 +83,10 @@ final class MeshModel: NSObject, ObservableObject {
     private var saver: Timer?
     private var saving = false
     private var lowMemory: (any NSObjectProtocol)?
+    /// Сетку большого участка пишем кусками: готовый кусок на диск, память освобождаем.
+    private var part = 0
+    private var rolledAt = Date.distantPast
+    private var config = ARWorldTrackingConfiguration()
     private var drafts: Drafts?
     private var time: BackgroundTime?
     private var reason: String?
@@ -128,7 +132,7 @@ final class MeshModel: NSObject, ObservableObject {
         pins.onRemove = { [weak self] id in
             if let entity = self?.shown.removeValue(forKey: id) { self?.view.scene.removeAnchor(entity) }
         }
-        let config = ARWorldTrackingConfiguration()
+        config = ARWorldTrackingConfiguration()
         config.worldAlignment = .gravity
         config.sceneReconstruction = .mesh
         config.planeDetection = [.horizontal, .vertical]
@@ -143,24 +147,72 @@ final class MeshModel: NSObject, ObservableObject {
         self.recorder = recorder
         Awake.on()
         // сетку пишем на диск по ходу съёмки: после вылета останется почти всё
-        saver = Timer.scheduledTimer(withTimeInterval: 90, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.saveMesh() }
+        saver = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.watchMemory() }
         }
         lowMemory = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.capture("У телефона кончается память. Снятое сохранено, остальное сними новой частью.") }
+            MainActor.assumeIsolated { self?.rollMesh(urgent: true) }
         }
     }
 
+    private var ticks = 0
+
+    private func watchMemory() {
+        ticks += 1
+        // место под сетку берём заранее, не дожидаясь предупреждения системы
+        let free = os_proc_available_memory()
+        if free > 0, free < 900_000_000 { rollMesh(urgent: false) } else if ticks % 6 == 0 { saveMesh() }
+    }
+
+    private func meshTarget() -> URL? {
+        guard let drafts else { return nil }
+        return part == 0 ? try? drafts.meshFile(draftNow()) : drafts.photos(id).appendingPathComponent("mesh-\(part).ply")
+    }
+
+    private func meshes() -> [ARMeshAnchor] {
+        view.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
+    }
+
     private func saveMesh() {
-        guard phase == .scanning, !saving, let drafts,
-              let anchors = view.session.currentFrame?.anchors.compactMap({ $0 as? ARMeshAnchor }), !anchors.isEmpty,
-              let target = try? drafts.meshFile(draftNow()) else { return }
+        let anchors = meshes()
+        guard phase == .scanning, !saving, !anchors.isEmpty, let target = meshTarget() else { return }
         saving = true
         let box = Meshes(list: anchors)
         Task {
             await Task.detached(priority: .utility) { try? PLY.write(box.list, to: target) }.value
             saving = false
+        }
+    }
+
+    /// Готовый кусок сетки пишем на диск и начинаем следующий. Система координат прежняя, съёмка не прерывается.
+    private func rollMesh(urgent: Bool) {
+        guard phase == .scanning, !saving else { return }
+        let gap = Date().timeIntervalSince(rolledAt)
+        if gap < 20 {
+            // кусок только что записали, а памяти всё равно нет: дальше снимать опасно
+            if urgent, os_proc_available_memory() < 250_000_000 {
+                capture("Не хватает оперативной памяти (место на iPhone тут ни при чём). Всё снятое сохранено, остальное сними новой частью.")
+            }
+            return
+        }
+        let anchors = meshes()
+        guard !anchors.isEmpty, let target = meshTarget() else { return }
+        rolledAt = Date()
+        saving = true
+        let box = Meshes(list: anchors)
+        Task {
+            let saved = await Task.detached(priority: .userInitiated) { () -> Bool in
+                do {
+                    try PLY.write(box.list, to: target)
+                    return true
+                } catch { return false }
+            }.value
+            saving = false
+            // не записалось: ничего не сбрасываем, попробуем ещё раз
+            guard saved, phase == .scanning else { return }
+            part += 1
+            view.session.run(config, options: [.resetSceneReconstruction])
         }
     }
 
@@ -205,7 +257,7 @@ final class MeshModel: NSObject, ObservableObject {
         recorder?.stop()
         video?.stop()
         pins.freeze()
-        captured = view.session.currentFrame?.anchors.compactMap { $0 as? ARMeshAnchor } ?? []
+        captured = meshes()
         view.session.pause()
         notice = reason
         if !reason.isEmpty { self.reason = reason }
@@ -226,7 +278,7 @@ final class MeshModel: NSObject, ObservableObject {
 
     func save(drafts: Drafts) async {
         if phase == .scanning {
-            let ready = view.session.currentFrame?.anchors.contains { $0 is ARMeshAnchor } ?? false
+            let ready = part > 0 || !meshes().isEmpty
             // без сетки сохраняем то, что есть: видео и голос тоже ценные
             guard ready || (video?.seconds ?? 0) > 5 else {
                 notice = "Сетки пока нет: обведи телефоном поверхность"
@@ -242,9 +294,10 @@ final class MeshModel: NSObject, ObservableObject {
             while saving { try? await Task.sleep(for: .milliseconds(100)) }   // два файла сетки одновременно не пишем
             let new = draftNow(), anchors = captured
             if !anchors.isEmpty {
-                let target = try drafts.meshFile(new)
+                try drafts.folder(id)
+                guard let target = meshTarget() else { throw AppError("Не получилось создать файл сетки") }
                 try await Task.detached(priority: .userInitiated) { try PLY.write(anchors, to: target) }.value
-            } else if (recorder?.count ?? 0) == 0, !VideoPack.exists(drafts.video(id)) { throw AppError("Сохранять нечего: ничего не снято") }
+            } else if part == 0, (recorder?.count ?? 0) == 0, !VideoPack.exists(drafts.video(id)) { throw AppError("Сохранять нечего: ничего не снято") }
             try drafts.save(new)
             captured = []
             drafts.release(id)

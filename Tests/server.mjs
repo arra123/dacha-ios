@@ -59,6 +59,7 @@ http.createServer(async (req, res) => {
     if (p === '/api/scans') return send(200, [...items.values()].filter((x) => x.kind === 'scan' && !x.deleted).map((x) => x.id));
     let r = /^\/api\/scan\/([\w-]+)\/extra$/.exec(p);
     if (r) return send(200, [...items.values()].filter((x) => x.parent === r[1] && !x.deleted && !x.first));
+    if (/^\/api\/scan\/[\w-]+\/name$/.test(p)) return send(200, { ok: true });
     r = /^\/api\/items\/([\w-]+)$/.exec(p);
     if (r) {
       const id = r[1], old = items.get(id);

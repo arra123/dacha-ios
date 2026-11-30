@@ -278,6 +278,31 @@ struct ModelScreen: View {
     }
 }
 
+/// Модель крутят пальцем, поэтому движение вбок не должно закрывать экран. Назад ведёт кнопка сверху.
+final class StillWebView: WKWebView {
+    private weak var nav: UINavigationController?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            var next: UIResponder? = self
+            while let r = next, !(r is UINavigationController) { next = (r as? UIViewController)?.navigationController ?? r.next }
+            nav = next as? UINavigationController
+        }
+        swipe(window == nil)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if window != nil { swipe(false) }   // SwiftUI может включить жест снова
+    }
+
+    private func swipe(_ on: Bool) {
+        nav?.interactivePopGestureRecognizer?.isEnabled = on
+        if #available(iOS 26.0, *) { nav?.interactiveContentPopGestureRecognizer?.isEnabled = on }
+    }
+}
+
 /// Та же модель, что на сайте. Чужие адреса внутри приложения не открываем.
 struct WebModel: UIViewRepresentable {
     let invite: Invite
@@ -294,7 +319,7 @@ struct WebModel: UIViewRepresentable {
             config.userContentController.addUserScript(WKUserScript(
                 source: "localStorage.setItem('dacha.name', \(json))", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = StillWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
         web.scrollView.isScrollEnabled = false

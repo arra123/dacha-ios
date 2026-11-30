@@ -317,6 +317,7 @@ struct RoomScreen: View {
     @State private var problem = ""
     @State private var renaming = false
     @State private var deleting = false
+    @State private var reshoot = false
     @State private var name = ""
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -331,13 +332,29 @@ struct RoomScreen: View {
                             name = draft.title
                             renaming = true
                         }
+                        if draft.layer == "scan", Device.canScan { Button("Переснять") { reshoot = true } }
                         Button("Удалить с телефона", role: .destructive) { deleting = true }
                     } label: { Image(systemName: "ellipsis.circle") }
                     .accessibilityLabel("Действия")
                 }
+                .fullScreenCover(isPresented: $reshoot) {
+                    RoomScanScreen { new in
+                        reshoot = false
+                        // новая съёмка получает название, прежняя остаётся, пока её не удалят
+                        drafts.rename(new, draft.title)
+                        dismiss()
+                        Task {
+                            await drafts.finish(new, outbox: outbox)
+                            await outbox.flush(account)
+                        }
+                    }
+                }
                 .alert("Название комнаты", isPresented: $renaming) {
                     TextField("Кухня", text: $name)
-                    Button("Сохранить") { drafts.rename(id, name) }
+                    Button("Сохранить") {
+                        drafts.rename(id, name)
+                        Task { await outbox.rename(id, name.trimmingCharacters(in: .whitespacesAndNewlines), account) }
+                    }
                     Button("Отмена", role: .cancel) {}
                 }
                 .alert("Удалить комнату с телефона?", isPresented: $deleting) {
@@ -370,7 +387,8 @@ struct RoomScreen: View {
                 .id(outbox.reals.contains(id)).ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .top, spacing: 0) { sendingLine }
         } else if draft.lines.isEmpty {
-            CaptureStatus(title: "Съёмка готова", detail: draft.warning ?? "Здесь только фото и сетка, без отдельных предметов")
+            CaptureStatus(title: draft.layer == "terrain" ? "Участок снят" : "Съёмка готова",
+                          detail: [outbox.state(id) ?? "Всё отправлено", draft.warning].compactMap { $0 }.joined(separator: ". "))
         } else {
             let extras = outbox.extras[id] ?? []
             let items = draft.lines + extras.map(\.body)
