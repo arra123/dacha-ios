@@ -223,6 +223,7 @@ final class DachaTests: XCTestCase {
         XCTAssertEqual(PhotoLimit(count: 799, limit: 1000).level, .fine)
         XCTAssertEqual(PhotoLimit(count: 800, limit: 1000).level, .soon)
         XCTAssertEqual(PhotoLimit(count: 999, limit: 1000).left, 1)
+        XCTAssertEqual(PhotoLimit(count: 850, limit: 1000).text, "850 из 1000")
         XCTAssertEqual(PhotoLimit(count: 1000, limit: 1000).level, .full)
         XCTAssertEqual(PhotoLimit(count: 280, limit: 350).level, .soon)
         XCTAssertEqual(PhotoLimit(count: 10, limit: 350).warning, "")

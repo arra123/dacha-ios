@@ -114,13 +114,13 @@ struct PhotoBadge: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "photo")
-            Text("\(photos.count) из \(photos.limit)").monospacedDigit()
+            Text(verbatim: photos.text).monospacedDigit()
         }
         .font(.subheadline.bold()).foregroundStyle(photos.level == .soon ? .black : .white)
         .padding(.horizontal, 12).frame(height: 34)
         .background(photos.level == .full ? Color.red : photos.level == .soon ? .yellow : .black.opacity(0.62), in: Capsule())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Фото \(photos.count) из \(photos.limit)")
+        .accessibilityLabel(Text(verbatim: "Фото " + photos.text))
     }
 }
 

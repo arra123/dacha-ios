@@ -27,6 +27,8 @@ struct PhotoLimit: Equatable {
     let count: Int, limit: Int
 
     var left: Int { max(0, limit - count) }
+    /// Обычная строка: иначе система пишет «1 000» с пробелом.
+    var text: String { "\(count) из \(limit)" }
     /// Предупреждаем за пятую часть до конца: на участке это 200 фото, хватит спокойно закончить.
     var level: Level { left == 0 ? .full : left * 5 <= limit ? .soon : .fine }
     var warning: String {

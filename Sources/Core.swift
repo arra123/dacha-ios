@@ -124,6 +124,14 @@ struct Invite {
     }
 
     /// simple: только дом, без панелей редактора.
+    var tasksURL: URL {
+        var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
+        c.path = "/tasks"
+        c.query = "app=1"
+        c.fragment = "k=\(key)"
+        return c.url!
+    }
+
     func webURL(simple: Bool, real: String? = nil) -> URL {
         var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         c.path = simple ? "/" : "/edit"
@@ -567,6 +575,7 @@ struct API {
     func reals() async throws -> [String] { try await get("api/reals") }
     func scans() async throws -> [String] { try await get("api/scans") }
     func names() async throws -> [String: String] { try await get("api/scan-names") }
+    func openTasks() async throws -> Int { (try await get("api/tasks/count") as [String: Int])["open"] ?? 0 }
 
     func preview() async throws -> Data {
         let (data, response) = try await Self.session.data(for: request("api/preview", "GET"))
@@ -761,6 +770,8 @@ final class Outbox: ObservableObject {
     @Published private(set) var reals = Set<String>()
     /// Названия с сайта: там съёмку могли переименовать.
     @Published private(set) var names = UserDefaults.standard.dictionary(forKey: "names") as? [String: String] ?? [:]
+    /// Сколько заданий ждут ответа.
+    @Published private(set) var tasks = isUITest ? 2 : UserDefaults.standard.integer(forKey: "tasks")
     /// Вид дома для главного экрана, хранится и без связи.
     @Published private(set) var house = isUITest ? nil : UIImage(contentsOfFile: Outbox.houseFile.path)
     private static var houseFile: URL {
@@ -949,6 +960,10 @@ final class Outbox: ObservableObject {
         guard !isUITest, let invite = account.invite else { return }
         let api = API(invite: invite, author: account.name)
         if let ready = try? await api.reals(), Set(ready) != reals { reals = Set(ready) }
+        if let open = try? await api.openTasks(), open != tasks {
+            tasks = open
+            UserDefaults.standard.set(open, forKey: "tasks")
+        }
         if let list = try? await api.names(), list != names {
             names = list
             UserDefaults.standard.set(list, forKey: "names")

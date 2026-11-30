@@ -101,6 +101,7 @@ struct HomeScreen: View {
     @State private var path: [String] = []
     @State private var settings = false
     @State private var house = false
+    @State private var tasks = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -108,6 +109,20 @@ struct HomeScreen: View {
                 VStack(spacing: 10) {
                     Button { house = true } label: { HouseCard(image: outbox.house) }
                         .accessibilityIdentifier("house").accessibilityLabel("Весь дом")
+                    Button { tasks = true } label: {
+                        HStack(spacing: 12) {
+                            Text("Задания").font(.headline)
+                            Spacer()
+                            if outbox.tasks > 0 {
+                                Text("\(outbox.tasks)").font(.headline).foregroundStyle(.white).monospacedDigit()
+                                    .padding(.horizontal, 10).frame(minWidth: 32, minHeight: 32).background(.black, in: Capsule())
+                            }
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 16).frame(minHeight: 58).background(Color(white: 0.95), in: RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("tasks").accessibilityLabel(outbox.tasks > 0 ? "Задания, новых: \(outbox.tasks)" : "Задания")
                     LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
                         ForEach(drafts.all) { draft in
                             NavigationLink(value: draft.id) { RoomCard(draft: draft) }
@@ -124,6 +139,10 @@ struct HomeScreen: View {
             }
             .navigationDestination(for: String.self) { RoomScreen(id: $0) }
             .navigationDestination(isPresented: $house) { ModelScreen() }
+            .navigationDestination(isPresented: $tasks) { ModelScreen(tasks: true) }
+            .onChange(of: tasks) { _, open in
+                if !open { Task { await outbox.flush(account) } }   // вернулись с заданий: обновляем число
+            }
             .safeAreaInset(edge: .bottom) {
                 Group {
                     if Device.canScan {
@@ -275,6 +294,7 @@ struct SettingsScreen: View {
 
 struct ModelScreen: View {
     var simple = true
+    var tasks = false
     var real: String?
     @EnvironmentObject private var account: Account
     @State private var attempt = 0
@@ -283,7 +303,7 @@ struct ModelScreen: View {
     var body: some View {
         if let invite = account.invite {
             ZStack {
-                WebModel(invite: invite, name: account.name, simple: simple, real: real) { problem = $0 }.id(attempt).ignoresSafeArea(edges: .bottom)
+                WebModel(invite: invite, name: account.name, simple: simple, real: real, tasks: tasks) { problem = $0 }.id(attempt).ignoresSafeArea(edges: .bottom)
                 if let problem {
                     VStack(spacing: 16) {
                         Text(problem).multilineTextAlignment(.center)
@@ -296,7 +316,7 @@ struct ModelScreen: View {
                     .padding().frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.systemBackground))
                 }
             }
-            .navigationTitle(simple ? "Дом" : "Редактор").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(tasks ? "Задания" : simple ? "Дом" : "Редактор").navigationBarTitleDisplayMode(.inline)
         }
     }
 }
@@ -332,9 +352,10 @@ struct WebModel: UIViewRepresentable {
     let name: String
     let simple: Bool
     let real: String?
+    var tasks = false
     let failed: (String) -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(page: invite.webURL(simple: simple, real: real), invite: invite, failed: failed) }
+    func makeCoordinator() -> Coordinator { Coordinator(page: tasks ? invite.tasksURL : invite.webURL(simple: simple, real: real), invite: invite, failed: failed) }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -345,7 +366,7 @@ struct WebModel: UIViewRepresentable {
         let web = StillWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
-        web.scrollView.isScrollEnabled = false
+        web.scrollView.isScrollEnabled = tasks   // задания это обычный длинный список, модель крутят пальцем
         web.scrollView.contentInsetAdjustmentBehavior = .never
         context.coordinator.main = web
         context.coordinator.watch()
@@ -397,6 +418,11 @@ struct WebModel: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            // «Снять» в заданиях. Открываем только по нажатию и только свои две съёмки
+            if let url = action.request.url, url.scheme == "dacha", ["room", "plot"].contains(url.host ?? ""), ours(webView.url) {
+                UIApplication.shared.open(url)
+                return decisionHandler(.cancel)
+            }
             decisionHandler(ours(action.request.url) ? .allow : .cancel)
         }
 
