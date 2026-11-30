@@ -6,11 +6,16 @@ on:
         description: Проверить и экраны (дольше)
         type: boolean
         default: false
+      mac:
+        description: Какой Mac
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
 permissions:
   contents: read
 jobs:
   test:
-    runs-on: macos-26
+    runs-on: ${{ inputs.mac || 'macos-15' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
