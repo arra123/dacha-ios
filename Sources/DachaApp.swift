@@ -358,14 +358,25 @@ final class WebPage: ObservableObject {
     }
 }
 
-/// Круглая кнопка поверх карты.
+/// Круглая кнопка поверх карты: тёмное стекло, как в шапках tito. Подложка нужна, чтобы значок читался на любом фоне.
 struct MapCircle: View {
     let icon: String
 
     var body: some View {
-        Image(systemName: icon).font(.system(size: 19, weight: .semibold)).foregroundStyle(.black)
-            .frame(width: 48, height: 48).background(.white, in: Circle())
-            .shadow(color: .black.opacity(0.18), radius: 8, y: 2).contentShape(Circle())
+        Image(systemName: icon).font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
+            .frame(width: 48, height: 48)
+            .background(Color(red: 0.09, green: 0.1, blue: 0.11).opacity(0.72), in: Circle())
+            .background(.ultraThinMaterial, in: Circle())
+            .overlay(Circle().strokeBorder(.white.opacity(0.16), lineWidth: 0.5))
+            .environment(\.colorScheme, .dark).contentShape(Circle())
+    }
+}
+
+/// При нажатии кнопка чуть уменьшается.
+struct PressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(.spring(response: 0.22, dampingFraction: 0.8), value: configuration.isPressed)
     }
 }
 
@@ -375,7 +386,7 @@ struct MapButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) { MapCircle(icon: icon) }.buttonStyle(.plain).accessibilityLabel(label)
+        Button(action: action) { MapCircle(icon: icon) }.buttonStyle(PressStyle()).accessibilityLabel(label)
     }
 }
 
