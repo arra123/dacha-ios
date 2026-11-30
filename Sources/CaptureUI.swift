@@ -1,0 +1,248 @@
+import SwiftUI
+import simd
+
+/// Что уже снято: 12 направлений вокруг, верх и низ по четвертям.
+struct Coverage: Equatable {
+    static let sectors = 12
+    private(set) var seen = Set<Int>()
+    private(set) var high = Set<Int>()
+    private(set) var low = Set<Int>()
+    private(set) var yaw = 0.0
+
+    /// 0 это взгляд вдоль -Z, вправо угол растёт.
+    static func angles(_ pose: simd_float4x4) -> (yaw: Double, pitch: Double) {
+        let f = -pose.columns.2
+        let around = atan2(Double(f.x), Double(-f.z))
+        return (around < 0 ? around + 2 * .pi : around, asin(Double(max(-1, min(1, f.y)))))
+    }
+
+    mutating func look(_ pose: simd_float4x4) { yaw = Self.angles(pose).yaw }
+
+    mutating func add(_ pose: simd_float4x4) {
+        let a = Self.angles(pose)
+        yaw = a.yaw
+        seen.insert(Int(a.yaw / (2 * .pi) * Double(Self.sectors)) % Self.sectors)
+        let quarter = Int(a.yaw / (.pi / 2)) % 4
+        if a.pitch > 0.25 { high.insert(quarter) }
+        if a.pitch < -0.35 { low.insert(quarter) }
+    }
+
+    var progress: Double { Double(seen.count + high.count + low.count) / Double(Self.sectors + 8) }
+    var complete: Bool { seen.count == Self.sectors && high.count == 4 && low.count == 4 }
+
+    private func turn(_ missing: [Int], of count: Int) -> Double? {
+        missing.map { n -> Double in
+            let d = (Double(n) + 0.5) / Double(count) * 2 * .pi - yaw
+            return atan2(sin(d), cos(d))
+        }.min { abs($0) < abs($1) }
+    }
+
+    var hint: String {
+        if let d = turn((0..<Self.sectors).filter { !seen.contains($0) }, of: Self.sectors) {
+            return d > 0 ? "Медленно веди камеру вправо" : "Медленно веди камеру влево"
+        }
+        func vertical(_ done: Set<Int>, _ ready: String) -> String? {
+            guard let d = turn((0..<4).filter { !done.contains($0) }, of: 4) else { return nil }
+            if abs(d) < .pi / 4 { return ready }
+            return d > 0 ? "Повернись правее" : "Повернись левее"
+        }
+        return vertical(high, "Подними камеру к потолку") ?? vertical(low, "Опусти камеру к полу") ?? "Проверь все углы и нажми «Готово»"
+    }
+}
+
+struct CoverageRing: View {
+    let coverage: Coverage
+
+    var body: some View {
+        ZStack {
+            ForEach(0..<Coverage.sectors, id: \.self) { n in
+                Circle()
+                    .trim(from: CGFloat(n) / CGFloat(Coverage.sectors) + 0.008, to: CGFloat(n + 1) / CGFloat(Coverage.sectors) - 0.008)
+                    .stroke(coverage.seen.contains(n) ? Color.green : Color.white.opacity(0.4), lineWidth: 6)
+            }
+            .rotationEffect(.radians(-.pi / 2 - coverage.yaw))   // сверху то, куда смотрит камера
+            Text("\(Int(coverage.progress * 100))%").font(.footnote.bold()).monospacedDigit()
+        }
+        .frame(width: 58, height: 58)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Снято \(Int(coverage.progress * 100)) процентов")
+    }
+}
+
+struct PointKind: Identifiable {
+    let name: String
+    let layer: String
+    let icon: String
+    var id: String { name }
+    static let all = [
+        PointKind(name: "Розетка", layer: "electric", icon: "powerplug"),
+        PointKind(name: "Выключатель", layer: "electric", icon: "lightswitch.on"),
+        PointKind(name: "Щиток", layer: "electric", icon: "bolt"),
+        PointKind(name: "Кран", layer: "water", icon: "drop"),
+        PointKind(name: "Слив", layer: "sewer", icon: "arrow.down.circle"),
+        PointKind(name: "Другое", layer: "notes", icon: "mappin"),
+    ]
+}
+
+struct CloseButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").font(.system(size: 19, weight: .bold)).foregroundStyle(.black)
+                .frame(width: 50, height: 50).background(.white, in: Circle()).shadow(color: .black.opacity(0.3), radius: 5)
+        }
+        .accessibilityLabel(label)
+    }
+}
+
+struct Crosshair: View {
+    var body: some View {
+        Circle().stroke(.white, lineWidth: 2).frame(width: 22, height: 22)
+            .overlay(Circle().fill(.white).frame(width: 4, height: 4)).shadow(radius: 2)
+            .allowsHitTesting(false).accessibilityHidden(true)
+            // луч идёт из центра всего экрана, кружок должен стоять там же
+            .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea()
+    }
+}
+
+/// Всё, что лежит поверх камеры. Одинаково для комнаты, улицы и автотеста.
+struct CaptureChrome: View {
+    let hint: String
+    let coverage: Coverage
+    var video: VideoRecorder?
+    var items: [ItemBody] = []
+    var points = 0
+    var marking = true
+    let close: () -> Void
+    let mark: (PointKind) -> Void
+    let reference: (String) -> Void
+    var undo: (() -> Void)?
+    let done: () -> Void
+    @State private var naming = false
+    @State private var typed = "К"
+    @State private var pending: String?
+
+    var body: some View {
+        ZStack {
+            Crosshair()
+            VStack(spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        CloseButton(label: "Закрыть съёмку", action: close)
+                        if let video { VideoBadge(video: video) }
+                    }
+                    Spacer(minLength: 0)
+                    if !items.isEmpty {
+                        FloorPlan(items: items, compact: true).frame(width: 150, height: 122)
+                            .background(.white.opacity(0.88), in: RoundedRectangle(cornerRadius: 14))
+                            .foregroundStyle(.black).environment(\.colorScheme, .light).allowsHitTesting(false)
+                    }
+                }
+                Spacer()
+                Text(hint).font(.title3.bold()).multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityIdentifier("hint")
+                if let name = pending {
+                    HStack {
+                        Button("Отмена") { pending = nil }.buttonStyle(.bordered).tint(.white)
+                        Button("Поставить \(name)") {
+                            reference(name)
+                            pending = nil
+                        }
+                        .buttonStyle(.borderedProminent).tint(.blue)
+                    }
+                    .controlSize(.large)
+                }
+                HStack {
+                    CoverageRing(coverage: coverage).frame(maxWidth: .infinity)
+                    Button(action: done) {
+                        Text("Готово").font(.headline).foregroundStyle(.black).lineLimit(1).minimumScaleFactor(0.7)
+                            .frame(width: 124, height: 58).background(.white, in: Capsule())
+                    }
+                    Group {
+                        if marking {
+                            Menu {
+                                ForEach(PointKind.all) { kind in
+                                    Button { mark(kind) } label: { Label(kind.name, systemImage: kind.icon) }
+                                }
+                                if let undo, points > 0 {
+                                    Button(role: .destructive, action: undo) { Label("Убрать последнюю", systemImage: "arrow.uturn.backward") }
+                                }
+                                Divider()
+                                Button("Метка для совмещения") {
+                                    typed = "К"
+                                    naming = true
+                                }
+                            } label: {
+                                VStack(spacing: 4) {
+                                    Image(systemName: "powerplug.fill").font(.title3)
+                                    Text(points == 0 ? "Отметить" : "Отмечено \(points)").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                                }
+                                .frame(width: 96, height: 58).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel("Отметить")
+                        } else { Color.clear.frame(height: 58) }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(.vertical, 10).padding(.horizontal, 6)
+                .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 22))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14).padding(.bottom, 8)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)   // крупнее подсказка закрыла бы камеру
+        }
+        .alert("Номер метки", isPresented: $naming) {
+            TextField("К1", text: $typed)
+            Button("Дальше") {
+                let name = markName(typed)
+                pending = name.isEmpty ? nil : name
+            }
+            Button("Отмена", role: .cancel) {}
+        }
+    }
+}
+
+/// Экран после «Готово» или при ошибке. Закрыть можно всегда.
+struct CaptureStatus: View {
+    let title: String
+    var detail = ""
+    var busy = false
+    var retry: (() -> Void)?
+    var leaveTitle = "Закрыть"
+    var leave: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: 16) {
+            if busy { ProgressView().controlSize(.large) }
+            Text(title).font(.title2.bold()).multilineTextAlignment(.center)
+            if !detail.isEmpty { Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center) }
+            if let retry { Button("Повторить", action: retry).buttonStyle(BigButton()).frame(maxWidth: 260) }
+            if let leave { Button(leaveTitle, action: leave).font(.headline).frame(minHeight: 48) }
+        }
+        .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(.systemBackground))
+    }
+}
+
+struct BigButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.headline).foregroundStyle(.white)
+            .frame(maxWidth: .infinity, minHeight: 58)
+            .background(Color.black.opacity(configuration.isPressed ? 0.7 : 1), in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+extension View {
+    /// Обычное окно по центру: диалог снизу на части экранов терялся за кнопками.
+    func confirmLeave(_ shown: Binding<Bool>, remove: @escaping () -> Void) -> some View {
+        alert("Выйти без сохранения?", isPresented: shown) {
+            Button("Удалить съёмку", role: .destructive, action: remove)
+            Button("Продолжить", role: .cancel) {}
+        } message: {
+            Text("Снятое удалится. Чтобы сохранить, нажми «Готово».")
+        }
+    }
+}

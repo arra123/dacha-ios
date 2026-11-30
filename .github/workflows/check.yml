@@ -1,0 +1,25 @@
+name: check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ['README.md']
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
+        with: {xcode-version: latest-stable}
+      - run: brew install xcodegen
+      # без подписи: проверяем, что код собирается для настоящего iPhone
+      - run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project Dacha.xcodeproj -scheme Dacha -configuration Release \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || true
+          grep -E 'error:|warning: .*Sources|BUILD' build.log | sort -u | head -40 || true
+          grep -q 'BUILD SUCCEEDED' build.log

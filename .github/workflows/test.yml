@@ -1,0 +1,53 @@
+name: test
+on:
+  workflow_dispatch:
+    inputs:
+      screens:
+        description: Проверить и экраны (дольше)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90
+        with: {xcode-version: latest-stable}
+      - run: brew install xcodegen
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {node-version: 24}
+      - name: Start test server
+        run: |
+          PORT=18780 nohup node Tests/server.mjs "$RUNNER_TEMP/data" > "$RUNNER_TEMP/server.log" 2>&1 &
+          for i in 1 2 3 4 5 6 7 8 9 10; do curl -sf http://127.0.0.1:18780/health && break; sleep 1; done
+      - name: Test on simulator
+        env:
+          SCREENS: ${{ inputs.screens }}
+        run: |
+          set -o pipefail
+          xcodegen generate
+          # случайный ключ учебного сервера, он живёт только во время проверки
+          export TEST_RUNNER_DACHA_URL="http://localhost:18780" TEST_RUNNER_DACHA_KEY="$(cat "$RUNNER_TEMP/data/access-key")"
+          echo "::add-mask::$TEST_RUNNER_DACHA_KEY"
+          ID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          a=[(k,x) for k in sorted(d) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')]
+          p=[y for y in a if 'Pro Max' in y[1]['name']] or a
+          small=[y for y in a if 'SE' in y[1]['name']] or [y for y in a if y[1]['name'].endswith('e')]
+          for y in (p[-1:]+small[-1:]):
+              print(y[1]['name'],y[0].split('.')[-1],file=sys.stderr)
+              print(y[1]['udid'])")
+          ok=1; n=0
+          for id in $ID; do
+            n=$((n+1)); only=""
+            if [ "$SCREENS" != true ]; then only="-only-testing:DachaTests"; [ $n = 1 ] || break; elif [ $n = 2 ]; then only="-only-testing:DachaUITests"; fi
+            xcodebuild test -project Dacha.xcodeproj -scheme Dacha -destination "platform=iOS Simulator,id=$id" $only \
+              -resultBundlePath "$RUNNER_TEMP/r$n.xcresult" CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=YES >> "$RUNNER_TEMP/test.log" 2>&1 || ok=0
+          done
+          grep -E "error:|СПОСОБ|Test Case .*(passed|failed|skipped)|TEST (SUCCEEDED|FAILED)|\*\* " "$RUNNER_TEMP/test.log" | head -90
+          curl -s http://127.0.0.1:18780/stats
+          [ "$ok" = 1 ]

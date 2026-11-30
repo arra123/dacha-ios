@@ -1,0 +1,272 @@
+import ARKit
+import CoreImage
+import ImageIO
+import SwiftUI
+
+/// Кадр для реалистичной модели. matrix: камера → мир по строкам, оси камеры как в OpenGL (x вправо, y вверх, z назад).
+/// Снимок не поворачиваем: так он совпадает с матрицей и параметрами камеры ARKit.
+struct FrameMeta: Codable {
+    var image: String
+    var depth: String?
+    var w: Int
+    var h: Int
+    var fx: Double
+    var fy: Double
+    var cx: Double
+    var cy: Double
+    var matrix: [[Double]]
+    var time: Double
+    var exposure: Double
+    var depthW: Int?
+    var depthH: Int?
+}
+
+/// Сам выбирает резкие кадры с новых ракурсов и сразу пишет их на диск.
+@MainActor
+final class FrameRecorder: ObservableObject {
+    static let limit = 350
+
+    @Published private(set) var count = 0
+    @Published private(set) var hint = ""
+    @Published private(set) var coverage = Coverage()
+    private let dir: URL
+    private weak var session: ARSession?
+    private var timer: Timer?
+    private var busy = false
+    private var number = 0
+    private var previous: (pose: simd_float4x4, time: TimeInterval)?
+    private var saved: simd_float4x4?
+
+    init(dir: URL) { self.dir = dir }
+
+    func start(_ session: ARSession) {
+        guard timer == nil else { return }
+        self.session = session
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) } catch {
+            hint = "Фото не записываются: \(error.localizedDescription)"
+            return
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        session = nil
+    }
+
+    /// Останавливает съёмку и ждёт, пока допишется последний кадр.
+    func finish() async {
+        stop()
+        while busy { try? await Task.sleep(for: .milliseconds(40)) }
+    }
+
+    private static func turn(_ a: simd_float4x4, _ b: simd_float4x4) -> Float {
+        let q = simd_quatf(a).inverse * simd_quatf(b)
+        return 2 * acos(min(1, abs(q.real))) * 180 / .pi
+    }
+
+    private static func shift(_ a: simd_float4x4, _ b: simd_float4x4) -> Float {
+        let d = a.columns.3 - b.columns.3
+        return simd_length(SIMD3(d.x, d.y, d.z))
+    }
+
+    private func say(_ text: String) { if hint != text { hint = text } }
+
+    private func cover(_ pose: simd_float4x4) {
+        var now = coverage
+        now.add(pose)
+        if now != coverage { coverage = now }
+    }
+
+    private func tick() {
+        guard !busy, let frame = session?.currentFrame else { return }
+        let pose = frame.camera.transform, time = frame.timestamp
+        guard let before = previous, time > before.time else {
+            if previous == nil { previous = (pose, time) }
+            return
+        }
+        previous = (pose, time)
+        var now = coverage
+        now.look(pose)
+        if abs(now.yaw - coverage.yaw) > 0.05 { coverage = now }
+        guard case .normal = frame.camera.trackingState else { return say("Двигай телефон медленнее") }
+        guard count < Self.limit else {
+            cover(pose)
+            return say("Фото хватит. Обойди остальное и нажми «Готово»")
+        }
+        // при быстром движении кадр смазан
+        let dt = Float(time - before.time)
+        guard Self.shift(before.pose, pose) / dt < 0.5, Self.turn(before.pose, pose) / dt < 40 else {
+            return say("Двигай телефон медленнее")
+        }
+        // чем больше снято, тем реже кадры: на долгий обход тоже должно хватить
+        let k: Float = count < 120 ? 1 : count < 220 ? 1.6 : 2.5
+        if let saved, Self.shift(saved, pose) < 0.1 * k, Self.turn(saved, pose) < 8 * k { return say("") }
+        if number % 20 == 0, let free = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, free < 1_500_000_000 {
+            cover(pose)
+            return say("Мало места, новые фото не сохраняются")
+        }
+        say("")
+        busy = true
+        number += 1
+        let shot = Shot(frame, number: number)
+        let dir = dir
+        Task {
+            let error = await Task.detached(priority: .utility) { () -> String? in
+                do {
+                    try shot.write(to: dir)
+                    return nil
+                } catch { return error.localizedDescription }
+            }.value
+            if let error { say("Фото не записалось: \(error)") } else {
+                saved = pose
+                count += 1
+                coverage.add(pose)
+            }
+            busy = false
+        }
+    }
+}
+
+/// Одновременно пишется один кадр, чтобы не держать много буферов ARKit.
+private struct Shot: @unchecked Sendable {
+    private static let context = CIContext()
+    private let image: CVPixelBuffer
+    private let depth: Data?
+    private var meta: FrameMeta
+
+    init(_ frame: ARFrame, number: Int) {
+        image = frame.capturedImage
+        let name = String(format: "%04d", number)
+        let k = frame.camera.intrinsics, t = frame.camera.transform, size = frame.camera.imageResolution
+        let depthMap = frame.sceneDepth.flatMap { Self.millimeters($0) }
+        depth = depthMap?.data
+        meta = FrameMeta(
+            image: "\(name).jpg", depth: depthMap == nil ? nil : "\(name).depth",
+            w: Int(size.width), h: Int(size.height),
+            fx: Double(k[0][0]), fy: Double(k[1][1]), cx: Double(k[2][0]), cy: Double(k[2][1]),
+            matrix: (0..<4).map { row in (0..<4).map { Double(t[$0][row]) } },
+            time: frame.timestamp, exposure: frame.camera.exposureDuration,
+            depthW: depthMap?.width, depthH: depthMap?.height)
+    }
+
+    /// Глубина в миллиметрах, UInt16 little-endian. Ноль: данных нет или им нельзя доверять.
+    private static func millimeters(_ scene: ARDepthData) -> (data: Data, width: Int, height: Int)? {
+        let map = scene.depthMap
+        guard CVPixelBufferGetPixelFormatType(map) == kCVPixelFormatType_DepthFloat32 else { return nil }
+        CVPixelBufferLockBaseAddress(map, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(map) else { return nil }
+        let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map), row = CVPixelBufferGetBytesPerRow(map)
+
+        var sure: CVPixelBuffer?
+        if let c = scene.confidenceMap, CVPixelBufferGetWidth(c) == w, CVPixelBufferGetHeight(c) == h { sure = c }
+        if let sure { CVPixelBufferLockBaseAddress(sure, .readOnly) }
+        defer { if let sure { CVPixelBufferUnlockBaseAddress(sure, .readOnly) } }
+        let sureBase = sure.flatMap { CVPixelBufferGetBaseAddress($0) }
+        let sureRow = sure.map { CVPixelBufferGetBytesPerRow($0) } ?? 0
+
+        var out = [UInt16](repeating: 0, count: w * h)
+        for y in 0..<h {
+            let line = base.advanced(by: y * row).assumingMemoryBound(to: Float32.self)
+            let trust = sureBase?.advanced(by: y * sureRow).assumingMemoryBound(to: UInt8.self)
+            for x in 0..<w {
+                let v = line[x]
+                if let trust, Int(trust[x]) == ARConfidenceLevel.low.rawValue { continue }
+                if v.isFinite, v > 0, v < 65 { out[y * w + x] = UInt16(v * 1000).littleEndian }
+            }
+        }
+        return (out.withUnsafeBufferPointer { Data(buffer: $0) }, w, h)
+    }
+
+    func write(to dir: URL) throws {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let jpeg = Self.context.jpegRepresentation(
+                of: CIImage(cvPixelBuffer: image), colorSpace: space,
+                options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.85])
+        else { throw AppError("снимок не сжался") }
+        try jpeg.write(to: dir.appendingPathComponent(meta.image), options: .atomic)
+        if let depth, let name = meta.depth { try depth.write(to: dir.appendingPathComponent(name), options: .atomic) }
+        // строку добавляем последней: в списке бывают только полностью записанные кадры
+        var line = try JSONEncoder().encode(meta)
+        line.append(0x0A)
+        let list = dir.appendingPathComponent(PhotoPack.list)
+        if !FileManager.default.fileExists(atPath: list.path) {
+            try line.write(to: list, options: .atomic)
+        } else {
+            let file = try FileHandle(forWritingTo: list)
+            defer { try? file.close() }
+            try file.seekToEnd()
+            try file.write(contentsOf: line)
+        }
+    }
+}
+
+enum PhotoPack {
+    static let list = "frames.jsonl"
+
+    static func count(_ dir: URL) -> Int {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(list)) else { return 0 }
+        return data.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
+    }
+
+    /// Всё, что нужно отправить: кадры, глубина, список кадров, сетка, исходные данные RoomPlan.
+    static func files(_ dir: URL) -> [URL] {
+        let all = (try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles])) ?? []
+        return all.filter { ["jpg", "depth", "jsonl", "json", "ply"].contains($0.pathExtension) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// Несколько архивов примерно по 10 МБ: после обрыва повторяется только одна часть, а не вся съёмка.
+    static func split(_ dir: URL, to out: URL, limit: Int = 10_000_000) throws -> [URL] {
+        let fm = FileManager.default
+        try? fm.removeItem(at: out)
+        try fm.createDirectory(at: out, withIntermediateDirectories: true)
+        var groups: [[URL]] = [[]]
+        var size = 0
+        for url in files(dir) {
+            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if size + bytes > limit, !groups[groups.count - 1].isEmpty {
+                groups.append([])
+                size = 0
+            }
+            groups[groups.count - 1].append(url)
+            size += bytes
+        }
+        return try groups.filter { !$0.isEmpty }.enumerated().map { n, group in
+            let folder = out.appendingPathComponent("part-\(n)", isDirectory: true)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            for url in group {
+                let target = folder.appendingPathComponent(url.lastPathComponent)
+                // ссылка вместо копии: второй раз место не занимаем
+                do { try fm.linkItem(at: url, to: target) } catch { try fm.copyItem(at: url, to: target) }
+            }
+            let pack = out.appendingPathComponent("\(n).zip")
+            try zip(folder, to: pack)
+            try? fm.removeItem(at: folder)
+            return pack
+        }
+    }
+
+    /// Системный способ собрать папку в zip. Временный архив живёт только внутри блока, поэтому сразу копируем его.
+    static func zip(_ dir: URL, to target: URL) throws {
+        let part = target.appendingPathExtension("part")
+        try? FileManager.default.removeItem(at: part)
+        var outer: NSError?
+        var inner: (any Error)?
+        NSFileCoordinator().coordinate(readingItemAt: dir, options: .forUploading, error: &outer) { url in
+            do { try FileManager.default.copyItem(at: url, to: part) } catch { inner = error }
+        }
+        if let error = outer ?? inner {
+            try? FileManager.default.removeItem(at: part)
+            throw error
+        }
+        try? FileManager.default.removeItem(at: target)
+        try FileManager.default.moveItem(at: part, to: target)
+    }
+}
