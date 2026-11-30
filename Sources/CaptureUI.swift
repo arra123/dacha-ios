@@ -259,7 +259,7 @@ struct BigButton: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.headline).foregroundStyle(.white)
             .frame(maxWidth: .infinity, minHeight: 58)
-            .background(Color.black.opacity(configuration.isPressed ? 0.7 : 1), in: RoundedRectangle(cornerRadius: 16))
+            .background(Color.black.opacity(configuration.isPressed ? 0.7 : 1), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

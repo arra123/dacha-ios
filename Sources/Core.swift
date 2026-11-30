@@ -126,7 +126,7 @@ struct Invite {
     /// simple: только дом, без панелей редактора.
     func webURL(simple: Bool, real: String? = nil) -> URL {
         var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
-        c.path = "/"
+        c.path = simple ? "/" : "/edit"
         if simple { c.query = "app=1" + (real.map { "&real=\($0)" } ?? "") }
         c.fragment = "k=\(key)"
         return c.url!
@@ -566,6 +566,13 @@ struct API {
     /// Съёмки, для которых на ПК собрана реалистичная комната.
     func reals() async throws -> [String] { try await get("api/reals") }
     func scans() async throws -> [String] { try await get("api/scans") }
+    func names() async throws -> [String: String] { try await get("api/scan-names") }
+
+    func preview() async throws -> Data {
+        let (data, response) = try await Self.session.data(for: request("api/preview", "GET"))
+        try check(data, response)
+        return data
+    }
 
     /// Новое название съёмки видно и на сайте.
     func rename(_ id: String, _ name: String) async throws {
@@ -752,6 +759,13 @@ final class Outbox: ObservableObject {
     /// Ответы по съёмкам: номер съёмки → что сделано.
     @Published private(set) var answers: [String: String] = [:]
     @Published private(set) var reals = Set<String>()
+    /// Названия с сайта: там съёмку могли переименовать.
+    @Published private(set) var names = UserDefaults.standard.dictionary(forKey: "names") as? [String: String] ?? [:]
+    /// Вид дома для главного экрана, хранится и без связи.
+    @Published private(set) var house = isUITest ? nil : UIImage(contentsOfFile: Outbox.houseFile.path)
+    private static var houseFile: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("house.jpg")
+    }
     @Published private(set) var extras: [String: [Extra]] = [:]
     @Published private(set) var errors: [String: String] = [:]
     private var busy = false
@@ -935,6 +949,14 @@ final class Outbox: ObservableObject {
         guard !isUITest, let invite = account.invite else { return }
         let api = API(invite: invite, author: account.name)
         if let ready = try? await api.reals(), Set(ready) != reals { reals = Set(ready) }
+        if let list = try? await api.names(), list != names {
+            names = list
+            UserDefaults.standard.set(list, forKey: "names")
+        }
+        if let data = try? await api.preview(), data != (try? Data(contentsOf: Self.houseFile)), let image = UIImage(data: data) {
+            try? data.write(to: Self.houseFile, options: .atomic)
+            house = image
+        }
         // съёмки, отправленные прошлыми версиями
         if let scans = try? await api.scans(), !Set(scans).isSubset(of: placedIDs) {
             placedIDs.formUnion(scans)

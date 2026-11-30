@@ -56,6 +56,7 @@ http.createServer(async (req, res) => {
     }
     if (p === '/api/changes') return send(200, { items: [...items.values()].filter((x) => x.rev > Number(q('since') || 0)), rev, more: false });
     if (p === '/api/reals') return send(200, []);
+    if (p === '/api/scan-names') return send(200, Object.fromEntries([...items.values()].filter((x) => x.kind === 'scan' && !x.deleted).map((x) => [x.id, x.name])));
     if (p === '/api/scans') return send(200, [...items.values()].filter((x) => x.kind === 'scan' && !x.deleted).map((x) => x.id));
     let r = /^\/api\/scan\/([\w-]+)\/extra$/.exec(p);
     if (r) return send(200, [...items.values()].filter((x) => x.parent === r[1] && !x.deleted && !x.first));

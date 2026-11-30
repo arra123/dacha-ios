@@ -105,28 +105,18 @@ struct HomeScreen: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                LazyVStack(spacing: 12) {
-                    Button { house = true } label: {
-                        HStack(spacing: 14) {
-                            Image(systemName: "house.fill").font(.title2).frame(width: 52, height: 52)
-                                .background(Color(white: 0.93), in: RoundedRectangle(cornerRadius: 14))
-                            Text("Весь дом").font(.title3.bold())
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                VStack(spacing: 10) {
+                    Button { house = true } label: { HouseCard(image: outbox.house) }
+                        .accessibilityIdentifier("house").accessibilityLabel("Весь дом")
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible())], spacing: 10) {
+                        ForEach(drafts.all) { draft in
+                            NavigationLink(value: draft.id) { RoomCard(draft: draft) }
                         }
-                        .padding(14).background(.white, in: RoundedRectangle(cornerRadius: 18))
-                    }
-                    .accessibilityIdentifier("house")
-                    ForEach(drafts.all) { draft in
-                        NavigationLink(value: draft.id) { RoomCard(draft: draft) }
-                    }
-                    if drafts.all.isEmpty {
-                        Text("Съёмок пока нет").foregroundStyle(.secondary).padding(.top, 60)
                     }
                 }
-                .buttonStyle(.plain).padding(16)
+                .buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 16)
             }
-            .background(Color(white: 0.955))
+            .background(.white)
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .navigationTitle("Дача")
             .toolbar {
@@ -137,10 +127,10 @@ struct HomeScreen: View {
             .safeAreaInset(edge: .bottom) {
                 Group {
                     if Device.canScan {
-                        VStack(spacing: 8) {
-                            Button { capture = .outside } label: { Label("Снять участок", systemImage: "video.fill") }
+                        HStack(spacing: 10) {
+                            Button { capture = .room } label: { Text("Снять комнату").lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 6) }
                                 .buttonStyle(BigButton())
-                            Button { capture = .room } label: { Label("Снять комнату", systemImage: "viewfinder") }
+                            Button { capture = .outside } label: { Text("Снять участок").lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 6) }
                                 .buttonStyle(BigButton())
                         }
                     } else {
@@ -148,7 +138,7 @@ struct HomeScreen: View {
                             .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: .infinity).background(Color(white: 0.955))
+                .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: .infinity).background(.white)
             }
         }
         .fullScreenCover(item: $capture) { kind in
@@ -179,44 +169,71 @@ struct HomeScreen: View {
     }
 }
 
+/// Большой вид дома. Пока картинки нет, карточка всё равно открывает дом.
+struct HouseCard: View {
+    let image: UIImage?
+
+    var body: some View {
+        Color(white: 0.93)
+            .frame(height: 250)
+            .overlay {
+                if let image { Image(uiImage: image).resizable().scaledToFill() } else {
+                    Image(systemName: "house.fill").font(.system(size: 54)).foregroundStyle(Color(white: 0.72))
+                }
+            }
+            .overlay(alignment: .bottomLeading) { CardTitle(text: "Дом", big: true) }
+            .clipShape(RoundedRectangle(cornerRadius: 12)).contentShape(Rectangle())
+    }
+}
+
+/// Подпись поверх фото: тёмная подложка, чтобы читалась на любом снимке.
+struct CardTitle: View {
+    let text: String
+    var big = false
+
+    var body: some View {
+        Text(text).font(big ? .title2.bold() : .headline).foregroundStyle(.white).lineLimit(2).minimumScaleFactor(0.8)
+            .multilineTextAlignment(.leading).padding(12).padding(.top, 30)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+    }
+}
+
 struct RoomCard: View {
     let draft: ScanDraft
     @EnvironmentObject private var drafts: Drafts
     @EnvironmentObject private var outbox: Outbox
 
-    private var status: (text: String, color: Color) {
-        if drafts.working.contains(draft.id) { return ("Собираю комнату", .blue) }
-        if draft.queued != true { return (drafts.errors[draft.id] == nil ? "Нужно собрать" : "Ошибка, нажми и повтори", .red) }
-        if let problem = outbox.problem(draft.id) { return (problem, .red) }
-        if let sending = outbox.state(draft.id) { return (sending, .blue) }
-        if outbox.reals.contains(draft.id) { return ("Готово, можно смотреть как в жизни", .green) }
-        if let answer = outbox.answers[draft.id] { return answer.hasPrefix("Нужно переснять") ? ("Нужно переснять", .red) : ("Готово", .green) }
-        return ("Отправлено, ждёт обработки", .secondary)
+    /// Пишем, только когда съёмка ещё в работе или нужно что-то сделать. Готовая говорит сама за себя.
+    private var status: (text: String, bad: Bool)? {
+        if drafts.working.contains(draft.id) { return ("Собираю", false) }
+        if draft.queued != true { return (drafts.errors[draft.id] == nil ? "Нужно собрать" : "Ошибка", true) }
+        if let problem = outbox.problem(draft.id) { return (problem, true) }
+        if let sending = outbox.state(draft.id) { return (sending, false) }
+        if outbox.reals.contains(draft.id) { return nil }
+        if let answer = outbox.answers[draft.id] { return answer.hasPrefix("Нужно переснять") ? ("Нужно переснять", true) : nil }
+        return ("Обрабатывается", false)
     }
 
     var body: some View {
-        HStack(spacing: 14) {
-            Group {
+        Color(white: 0.93)
+            .frame(height: 176)
+            .overlay {
                 if let image = UIImage(contentsOfFile: drafts.thumb(draft.id).path) {
                     Image(uiImage: image).resizable().scaledToFill()
-                } else {
-                    Image(systemName: "cube").font(.title).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(white: 0.93))
+                } else { Image(systemName: "cube").font(.largeTitle).foregroundStyle(Color(white: 0.72)) }
+            }
+            .overlay(alignment: .bottomLeading) { CardTitle(text: outbox.names[draft.id] ?? draft.title) }
+            .overlay(alignment: .topLeading) {
+                if let status {
+                    Text(status.text).font(.footnote.bold()).foregroundStyle(status.bad ? .white : .black).lineLimit(2)
+                        .padding(.horizontal, 9).padding(.vertical, 6)
+                        .background(status.bad ? Color.red : Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 7)).padding(8)
                 }
             }
-            .frame(width: 84, height: 84).clipShape(RoundedRectangle(cornerRadius: 14))
-            VStack(alignment: .leading, spacing: 5) {
-                Text(draft.title).font(.title3.bold()).lineLimit(2)
-                Text(status.text).font(.subheadline).foregroundStyle(status.color).lineLimit(2)
-                if let answer = outbox.answers[draft.id], !answer.isEmpty {
-                    Text(answer).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                }
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").foregroundStyle(.secondary)
-        }
-        .padding(14).background(.white, in: RoundedRectangle(cornerRadius: 18))
-        .contentShape(Rectangle())
+            .clipShape(RoundedRectangle(cornerRadius: 12)).contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel([outbox.names[draft.id] ?? draft.title, status?.text].compactMap { $0 }.joined(separator: ", "))
     }
 }
 

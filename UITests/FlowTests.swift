@@ -73,7 +73,7 @@ final class FlowTests: XCTestCase {
     func testRoomMeasurements() {
         let card = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Кухня'")).firstMatch
         wait(card, "карточка комнаты")
-        XCTAssertTrue(card.label.contains("ждёт обработки"), card.label)
+        XCTAssertTrue(card.label.contains("Обрабатывается"), card.label)
         card.tap()
         wait(app.buttons["Розетка 1"], "список предметов")
         shot("05-комната")

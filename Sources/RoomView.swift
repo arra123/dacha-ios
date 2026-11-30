@@ -324,7 +324,7 @@ struct RoomScreen: View {
     var body: some View {
         if let draft = drafts.all.first(where: { $0.id == id }) {
             content(draft)
-                .navigationTitle(draft.title).navigationBarTitleDisplayMode(.inline)
+                .navigationTitle(outbox.names[id] ?? draft.title).navigationBarTitleDisplayMode(.inline)
                 .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .toolbar {
                     Menu {
