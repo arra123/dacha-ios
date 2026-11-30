@@ -21,6 +21,26 @@ struct FrameMeta: Codable {
     var depthH: Int?
 }
 
+/// Предупреждение о скорости: только если плохо дольше полутора секунд, на две секунды и не чаще раза в 12 секунд.
+struct SpeedHint {
+    private var since: TimeInterval?
+    private var shown: TimeInterval?
+    private var lastGood: TimeInterval = 0
+
+    mutating func good(at time: TimeInterval) {
+        lastGood = time
+        since = nil
+    }
+
+    mutating func bad(_ text: String, at time: TimeInterval) -> String {
+        if let shown, time - shown < 2 { return text }
+        if since == nil { since = time }
+        guard let since, time - since >= 1.5, shown.map({ time - $0 >= 12 }) ?? true else { return "" }
+        shown = time
+        return text
+    }
+}
+
 /// Сам выбирает резкие кадры с новых ракурсов и сразу пишет их на диск.
 @MainActor
 final class FrameRecorder: ObservableObject {
@@ -84,6 +104,19 @@ final class FrameRecorder: ObservableObject {
 
     private func say(_ text: String) { if hint != text { hint = text } }
 
+    private var calm = SpeedHint()
+
+    /// Короткие рывки не повод дёргать человека: предупреждаем, только если так долго и кадры правда пропадают.
+    private func slow(_ text: String, _ time: TimeInterval) { say(calm.bad(text, at: time)) }
+
+    /// На паузе фото не снимаются и путь не считается, но положение в пространстве телефон помнит.
+    var paused = false {
+        didSet {
+            previous = nil
+            if paused { say("") }
+        }
+    }
+
     private func cover(_ pose: simd_float4x4) {
         var now = coverage
         now.add(pose)
@@ -91,7 +124,7 @@ final class FrameRecorder: ObservableObject {
     }
 
     private func tick() {
-        guard !busy, let frame = session?.currentFrame else { return }
+        guard !paused, !busy, let frame = session?.currentFrame else { return }
         let pose = frame.camera.transform, time = frame.timestamp
         guard let before = previous, time > before.time else {
             if previous == nil { previous = (pose, time) }
@@ -103,7 +136,13 @@ final class FrameRecorder: ObservableObject {
         var now = coverage
         now.look(pose)
         if abs(now.yaw - coverage.yaw) > 0.05 { coverage = now }
-        guard case .normal = frame.camera.trackingState else { return say("Двигай телефон медленнее") }
+        switch frame.camera.trackingState {
+        case .normal: break
+        case .limited(.excessiveMotion): return slow("Медленнее", time)
+        case .limited(.insufficientFeatures): return slow("Здесь темно или пусто: наведи на предмет или включи фонарик", time)
+        case .limited(.relocalizing): return slow("Вернись туда, где только что снимал", time)
+        default: return   // камера только запускается
+        }
         guard count < limit else {
             cover(pose)
             return say(outside ? "" : "Фото хватит. Обойди остальное и нажми «Готово»")   // на участке видео и лидар пишутся дальше
@@ -111,8 +150,9 @@ final class FrameRecorder: ObservableObject {
         // при быстром движении кадр смазан
         let dt = Float(time - before.time)
         guard Self.shift(before.pose, pose) / dt < (outside ? 1.1 : 0.5), Self.turn(before.pose, pose) / dt < 40 else {
-            return say("Двигай телефон медленнее")
+            return slow("Медленнее", time)
         }
+        calm.good(at: time)
         // чем больше снято, тем реже кадры: на долгий обход тоже должно хватить
         let k: Float = outside ? (count < 500 ? 2.5 : 4) : count < 120 ? 1 : count < 220 ? 1.6 : 2.5
         if let saved, Self.shift(saved, pose) < 0.1 * k, Self.turn(saved, pose) < 8 * k { return say("") }

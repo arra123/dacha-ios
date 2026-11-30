@@ -1,6 +1,7 @@
 #if !targetEnvironment(simulator)
 import ARKit
 import AVFoundation
+import Combine
 import RealityKit
 import RoomPlan
 import SwiftUI
@@ -434,13 +435,16 @@ struct LiveChrome: View {
     var outside = false
     let close: () -> Void
     let done: () -> Void
+    private var paused: AnyPublisher<Bool, Never> { video?.$paused.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher() }
 
     var body: some View {
-        let free = outside ? "Иди медленно и рассказывай, что вокруг" : recorder.coverage.hint
-        let hint = [pins.message, advice, recorder.hint].first { !$0.isEmpty } ?? free
+        // постоянных советов нет: что ещё не снято, видно по кругу. Пишем, только когда есть что сказать
+        let done = !outside && recorder.coverage.complete ? "Всё снято, можно нажать «Готово»" : ""
+        let hint = [pins.message, advice, recorder.hint].first { !$0.isEmpty } ?? done
         CaptureChrome(hint: hint, walked: outside ? recorder.walked : nil, coverage: recorder.coverage, video: video, items: items, points: pins.points.count + pins.marks.count,
                       close: close, mark: { pins.add($0) }, reference: { pins.addMark($0) },
                       undo: pins.canUndo ? { pins.undoLast() } : nil, done: done)
+            .onReceive(paused) { recorder.paused = $0 }
             .onChange(of: pins.message) { _, text in
                 guard !text.isEmpty else { return }
                 Task {
@@ -610,7 +614,25 @@ final class RoomModel: NSObject, ObservableObject {
         Self.alive[id] = nil
     }
 
-    fileprivate func advise(_ text: String) { if coach != text { coach = text } }
+    private var pace = SpeedHint()
+    private var nag: Task<Void, Never>?
+
+    /// RoomPlan просит «медленнее» на каждое движение. Показываем, только если просит долго.
+    fileprivate func advise(_ text: String) {
+        nag?.cancel()
+        guard text == "Медленнее" else {
+            if text.isEmpty { pace.good(at: CACurrentMediaTime()) }
+            if coach != text { coach = text }
+            return
+        }
+        nag = Task { [weak self] in
+            while !Task.isCancelled, let self {
+                let now = pace.bad(text, at: CACurrentMediaTime())
+                if coach != now { coach = now }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
 
     /// Если RoomPlan строит и сетку лидара, сохраняем её вместе с фото: она передаёт настоящую форму.
     private func grabMesh() {

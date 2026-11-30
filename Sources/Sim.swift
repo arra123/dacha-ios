@@ -44,7 +44,7 @@ struct MeshScanScreen: View {
     var body: some View {
         ZStack {
             LinearGradient(colors: [.cyan, .green], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
-            CaptureChrome(hint: "Иди медленно и рассказывай, что вокруг", walked: 42, coverage: Coverage(),
+            CaptureChrome(hint: "", walked: 42, coverage: Coverage(),
                           close: { leaving = true }, mark: { _ in }, reference: { _ in }, done: { saved(Demo.room.id) })
         }
         .confirmLeave($leaving) { dismiss() }

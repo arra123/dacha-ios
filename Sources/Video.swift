@@ -1,5 +1,7 @@
 import ARKit
 import AVFoundation
+import Photos
+import ReplayKit
 import SwiftUI
 
 /// Видео пишется кусками каждые 2 секунды: если приложение закроется, уже снятое останется и откроется.
@@ -76,7 +78,12 @@ final class VideoRecorder: NSObject, ObservableObject {
     private var link: CADisplayLink?
     private var file: VideoFile?
     private var audio: AVAudioRecorder?
-    private var audioStart: TimeInterval?
+    /// Звук пишется кусками: после паузы начинается новый файл, иначе голос съехал бы относительно видео.
+    private var audioStarts: [TimeInterval] = []
+    @Published private(set) var paused = false
+    private(set) lazy var screen = ScreenRecorder(dir: dir)
+    private var pausedAt: TimeInterval?
+    private var pausedFor: TimeInterval = 0
     private var firstTime: TimeInterval?
     private var lastTime: TimeInterval = 0
     private var busy = false
@@ -108,11 +115,11 @@ final class VideoRecorder: NSObject, ObservableObject {
             try? system.setAllowHapticsAndSystemSoundsDuringRecording(true)
             try system.setActive(true)
             // caf читается и тогда, когда запись оборвалась
-            let audio = try AVAudioRecorder(url: dir.appendingPathComponent(VideoPack.audio), settings: [
+            let audio = try AVAudioRecorder(url: dir.appendingPathComponent(VideoPack.audio(audioStarts.count)), settings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000,
             ])
             guard audio.record() else { throw AppError("запись не началась") }
-            audioStart = CACurrentMediaTime()   // те же часы, что у кадров ARKit
+            audioStarts.append(CACurrentMediaTime())   // те же часы, что у кадров ARKit
             self.audio = audio
             sound = true
         } catch {
@@ -129,12 +136,28 @@ final class VideoRecorder: NSObject, ObservableObject {
     private func saveInfo() {
         var info: [String: Double] = [:]
         info["video"] = firstTime
-        info["audio"] = audioStart
+        for (n, start) in audioStarts.enumerated() { info[n == 0 ? "audio" : "audio-\(n)"] = start }
         try? JSONEncoder().encode(info).write(to: dir.appendingPathComponent(VideoPack.info), options: .atomic)
     }
 
+    func togglePause() {
+        guard recording else { return }
+        if paused {
+            paused = false
+            if let pausedAt { pausedFor += CACurrentMediaTime() - pausedAt }
+            pausedAt = nil
+            startAudio()
+            saveInfo()
+        } else {
+            paused = true
+            pausedAt = CACurrentMediaTime()
+            audio?.stop()
+            audio = nil
+        }
+    }
+
     @objc private func tick() {
-        guard !busy, let frame = session?.currentFrame, frame.timestamp > lastTime else { return }
+        guard !paused, !busy, let frame = session?.currentFrame, frame.timestamp > lastTime else { return }
         ticks += 1
         // телефон перегрелся: пишем реже, чтобы лидару хватало сил
         let hot = ProcessInfo.processInfo.thermalState
@@ -154,11 +177,13 @@ final class VideoRecorder: NSObject, ObservableObject {
         }
         guard let file else { return }
         lastTime = time
-        let now = Int(time - (firstTime ?? time))
+        let now = Int(time - (firstTime ?? time) - pausedFor)
         if now != seconds { seconds = now }
         // звонок или другая программа могли остановить запись голоса
         if let audio, !audio.isRecording, sound {
-            sound = audio.record()
+            audio.stop()
+            startAudio()   // продолжаем новым файлом с его точным временем
+            saveInfo()
             if !sound { problem = "Голос перестал писаться. Нажми «Готово» и сними остальное новой частью" }
         }
         let pose = VideoPack.line(frame)
@@ -182,12 +207,16 @@ final class VideoRecorder: NSObject, ObservableObject {
         session = nil
         guard closing == nil else { return }
         recording = false
+        paused = false
         audio?.stop()
         if audio != nil { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
         audio = nil
-        let file = file
+        let file = file, screen = screen
         self.file = nil
-        closing = Task { await file?.finish() }
+        closing = Task {
+            await screen.stop()
+            await file?.finish()
+        }
     }
 
     /// Ждёт, пока видео допишется. Съёмку задерживает не больше чем на 15 секунд.
@@ -213,7 +242,16 @@ final class VideoRecorder: NSObject, ObservableObject {
 }
 
 enum VideoPack {
-    static let video = "video.mov", audio = "audio.caf", poses = "poses.jsonl", info = "info.json"
+    static let video = "video.mov", poses = "poses.jsonl", info = "info.json"
+    static func audio(_ n: Int) -> String { n == 0 ? "audio.caf" : "audio-\(n).caf" }
+    static func screen(_ n: Int) -> String { "screen-\(n).mp4" }
+
+    /// Всё, что записано: видео, звук по частям, записи экрана.
+    static func names(_ dir: URL) -> [String] {
+        let all = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        let more = all.filter { ($0.hasPrefix("audio") && $0.hasSuffix(".caf")) || ($0.hasPrefix("screen-") && $0.hasSuffix(".mp4")) }.sorted()
+        return [info, poses] + more + [video]
+    }
 
     private struct Pose: Encodable { let t: Double, k: [Float], m: [Float] }
 
@@ -242,7 +280,7 @@ enum VideoPack {
         // сервер принимает до 200 частей: длинное видео режем крупнее
         let size = (try? dir.appendingPathComponent(video).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let limit = max(limit, min(25_000_000, size / 150 + 1))
-        for name in [info, poses, audio, video] {
+        for name in names(dir) {
             guard let file = try? FileHandle(forReadingFrom: dir.appendingPathComponent(name)) else { continue }
             defer { try? file.close() }
             var n = 0
@@ -269,8 +307,8 @@ struct VideoBadge: View {
     var body: some View {
         if video.recording {
             HStack(spacing: 6) {
-                Circle().fill(.red).frame(width: 10, height: 10)
-                Text(String(format: "%d:%02d", video.seconds / 60, video.seconds % 60)).monospacedDigit()
+                Circle().fill(video.paused ? .yellow : .red).frame(width: 10, height: 10)
+                Text(video.paused ? "Пауза" : String(format: "%d:%02d", video.seconds / 60, video.seconds % 60)).monospacedDigit()
                 Image(systemName: video.sound ? "mic.fill" : "mic.slash.fill").foregroundStyle(video.sound ? .white : .yellow)
             }
             .font(.subheadline.bold()).foregroundStyle(.white)
@@ -310,4 +348,126 @@ final class Torch: ObservableObject {
             on = value
         } catch { on = false }
     }
+}
+
+/// Запись экрана: сохраняется в «Фото» и уходит вместе со съёмкой. Голос уже пишется в видео, поэтому здесь без микрофона.
+@MainActor
+final class ScreenRecorder: ObservableObject {
+    @Published private(set) var on = false
+    @Published private(set) var busy = false
+    @Published private(set) var problem = ""
+    private let dir: URL
+    private var number = 0
+
+    init(dir: URL) { self.dir = dir }
+
+    var available: Bool { RPScreenRecorder.shared().isAvailable || on }
+
+    func toggle() async {
+        if on { await stop() } else { await start() }
+    }
+
+    private func start() async {
+        guard !on, !busy else { return }
+        busy = true
+        defer { busy = false }
+        problem = ""
+        let recorder = RPScreenRecorder.shared()
+        recorder.isMicrophoneEnabled = false
+        do {
+            try await recorder.startRecording()
+            on = true
+        } catch { problem = "Запись экрана не включилась" }   // человек мог нажать «Не разрешать»
+    }
+
+    func stop() async {
+        guard on else { return }
+        on = false
+        busy = true
+        defer { busy = false }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        while FileManager.default.fileExists(atPath: dir.appendingPathComponent(VideoPack.screen(number)).path) { number += 1 }
+        let url = dir.appendingPathComponent(VideoPack.screen(number))
+        do { try await RPScreenRecorder.shared().stopRecording(withOutput: url) } catch {
+            problem = "Запись экрана не сохранилась"
+            return
+        }
+        // копия в «Фото»: её видно сразу, даже если съёмку потом удалить
+        guard await PHPhotoLibrary.requestAuthorization(for: .addOnly) == .authorized else { return }
+        try? await PHPhotoLibrary.shared().performChanges {
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+        }
+    }
+}
+
+/// Кнопки съёмки сбоку: пауза и запись экрана.
+struct CaptureTools: View {
+    @ObservedObject var video: VideoRecorder
+
+    var body: some View {
+        if video.recording {
+            RoundTool(icon: video.paused ? "play.fill" : "pause.fill", active: video.paused,
+                      label: video.paused ? "Продолжить съёмку" : "Пауза") { video.togglePause() }
+            ScreenTool(screen: video.screen)
+        }
+    }
+}
+
+struct ScreenTool: View {
+    @ObservedObject var screen: ScreenRecorder
+
+    var body: some View {
+        if screen.available {
+            RoundTool(icon: screen.on ? "stop.circle.fill" : "record.circle", active: screen.on,
+                      label: screen.on ? "Остановить запись экрана" : "Записать экран") { Task { await screen.toggle() } }
+                .disabled(screen.busy)
+        }
+    }
+}
+
+struct RoundTool: View {
+    let icon: String
+    let active: Bool
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 20, weight: .semibold)).foregroundStyle(active ? .black : .white)
+                .frame(width: 50, height: 50).background(active ? Color.yellow : Color.black.opacity(0.62), in: Circle())
+        }
+        .accessibilityLabel(label)
+    }
+}
+
+/// Что случилось с записью экрана. Отдельно, потому что на саму съёмку это не влияет.
+struct ScreenProblem: View {
+    @ObservedObject var screen: ScreenRecorder
+    var body: some View {
+        if !screen.problem.isEmpty { Text(screen.problem).font(.subheadline.bold()).foregroundStyle(.yellow) }
+    }
+}
+
+/// Предупреждает о заряде заранее: съёмка не должна оборваться из-за выключения телефона.
+@MainActor
+final class Battery: ObservableObject {
+    @Published private(set) var low: Int?
+    private var watch: (any NSObjectProtocol)?
+
+    init() {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        watch = NotificationCenter.default.addObserver(forName: UIDevice.batteryLevelDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.check() }
+        }
+        check()
+    }
+
+    private func check() {
+        let d = UIDevice.current
+        let level = Int((d.batteryLevel * 100).rounded())
+        let next = d.batteryLevel >= 0 && d.batteryState == .unplugged && level <= 15 ? level : nil
+        if next != low { low = next }
+    }
+
+    deinit { if let watch { NotificationCenter.default.removeObserver(watch) } }
 }

@@ -123,6 +123,7 @@ struct CaptureChrome: View {
     var undo: (() -> Void)?
     let done: () -> Void
     @StateObject private var torch = Torch()
+    @StateObject private var battery = Battery()
     /// Для автотеста: в симуляторе вспышки нет.
     private var hasTorch: Bool { torch.available || isUITest }
     @State private var naming = false
@@ -137,13 +138,10 @@ struct CaptureChrome: View {
                     VStack(alignment: .leading, spacing: 10) {
                         CloseButton(label: "Закрыть съёмку", action: close)
                         if hasTorch {
-                            Button { torch.toggle() } label: {
-                                Image(systemName: torch.on ? "flashlight.on.fill" : "flashlight.off.fill")
-                                    .font(.system(size: 20, weight: .semibold)).foregroundStyle(torch.on ? .black : .white)
-                                    .frame(width: 50, height: 50).background(torch.on ? Color.yellow : Color.black.opacity(0.62), in: Circle())
-                            }
-                            .accessibilityLabel(torch.on ? "Выключить фонарик" : "Включить фонарик")
+                            RoundTool(icon: torch.on ? "flashlight.on.fill" : "flashlight.off.fill", active: torch.on,
+                                      label: torch.on ? "Выключить фонарик" : "Включить фонарик") { torch.toggle() }
                         }
+                        if let video { CaptureTools(video: video) }
                         if let video { VideoBadge(video: video) }
                     }
                     Spacer(minLength: 0)
@@ -154,11 +152,18 @@ struct CaptureChrome: View {
                     }
                 }
                 Spacer()
-                if let video { VideoProblem(video: video) }
-                Text(hint).font(.title3.bold()).multilineTextAlignment(.center)
+                if let low = battery.low {
+                    Label("Заряд \(low)%. Заканчивай или подключи зарядку", systemImage: "battery.25percent").font(.headline).foregroundStyle(.black)
+                        .padding(12).background(.yellow, in: RoundedRectangle(cornerRadius: 14))
+                }
+                if let video {
+                    ScreenProblem(screen: video.screen)
+                    VideoProblem(video: video)
+                }
+                if !hint.isEmpty { Text(hint).font(.title3.bold()).multilineTextAlignment(.center)
                     .padding(.horizontal, 16).padding(.vertical, 11)
                     .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 14))
-                    .accessibilityIdentifier("hint")
+                    .accessibilityIdentifier("hint") }
                 if let name = pending {
                     HStack {
                         Button("Отмена") { pending = nil }.buttonStyle(.bordered).tint(.white)

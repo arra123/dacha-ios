@@ -219,6 +219,30 @@ final class DachaTests: XCTestCase {
         XCTAssertEqual(try Checksum.sha256(sample), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     }
 
+    func testSpeedHintIsRare() {
+        var h = SpeedHint()
+        XCTAssertEqual(h.bad("Медленнее", at: 0), "")
+        XCTAssertEqual(h.bad("Медленнее", at: 1), "")
+        h.good(at: 1.1)   // короткий рывок прошёл, молчим
+        XCTAssertEqual(h.bad("Медленнее", at: 1.2), "")
+        XCTAssertEqual(h.bad("Медленнее", at: 2.5), "")
+        XCTAssertEqual(h.bad("Медленнее", at: 2.8), "Медленнее")
+        XCTAssertEqual(h.bad("Медленнее", at: 4.5), "Медленнее")
+        XCTAssertEqual(h.bad("Медленнее", at: 5), "", "показали две секунды и хватит")
+        XCTAssertEqual(h.bad("Медленнее", at: 14), "")
+        XCTAssertEqual(h.bad("Медленнее", at: 15), "Медленнее")
+    }
+
+    /// После паузы звук лежит отдельными файлами, запись экрана рядом: отправляется всё.
+    func testVideoPackTakesAllParts() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(newID()), dir = root.appendingPathComponent("video")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let names = ["info.json", "poses.jsonl", "audio.caf", "audio-1.caf", "screen-0.mp4", "video.mov"]
+        for name in names + ["лишнее.txt"] { try Data(name.utf8).write(to: dir.appendingPathComponent(name)) }
+        XCTAssertEqual(Set(VideoPack.names(dir)), Set(names))
+        XCTAssertEqual(try VideoPack.split(dir, to: root.appendingPathComponent("film")).count, names.count)
+    }
+
     func testStallCountsOnlyNewProgress() {
         let s = Stall(size: 26_000_000)
         s.moved(0.3)

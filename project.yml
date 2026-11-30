@@ -6,7 +6,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.6.3"
+    MARKETING_VERSION: "0.6.4"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1"
 targets:
@@ -37,7 +37,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: Камера нужна, чтобы снять дом и участок и отметить точки, трубы и кабели.
         NSMicrophoneUsageDescription: Микрофон нужен, чтобы записать на видео, что ты рассказываешь во время съёмки.
-        NSPhotoLibraryAddUsageDescription: Доступ нужен, чтобы сохранять фото из модели.
+        NSPhotoLibraryAddUsageDescription: Доступ нужен, чтобы сохранять фото из модели и записи экрана.
         NSPhotoLibraryUsageDescription: Доступ к фото нужен, чтобы прикрепить снимок к объекту.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
