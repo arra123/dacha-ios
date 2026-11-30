@@ -55,6 +55,7 @@ final class FlowTests: XCTestCase {
         start.tap()
         wait(app.staticTexts["42 м"], "сколько пройдено")
         XCTAssertTrue(app.buttons["Готово"].isHittable)
+        app.buttons["Включить фонарик"].tap()
         shot("10-участок")
         app.buttons["Закрыть съёмку"].tap()
         wait(app.alerts.buttons["Удалить съёмку"], "вопрос перед выходом")

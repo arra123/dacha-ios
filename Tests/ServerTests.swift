@@ -195,9 +195,9 @@ final class ServerTests: XCTestCase {
         return try JSONDecoder().decode(Stats.self, from: data)
     }
 
-    /// Так и было на настоящем телефоне: сервер не отвечает на большую часть, система молча ждёт.
-    /// Приложение само переходит на куски, а после обрыва продолжает с места, а не сначала.
-    func testHungUploadSwitchesToChunks() async throws {
+    /// На настоящем телефоне фоновая отправка зависала. Открытое приложение ею не пользуется:
+    /// сразу шлёт кусками, а после обрыва продолжает с места, а не сначала.
+    func testOpenAppSendsChunksAndResumes() async throws {
         let patience = API.patience, before = Uploader.broken
         API.patience = 4
         Uploader.broken = false
@@ -216,7 +216,7 @@ final class ServerTests: XCTestCase {
         let end = try await stats()
         XCTAssertEqual(outbox.problems, [])
         XCTAssertTrue(outbox.delivered.contains(draft.id))
-        XCTAssertGreaterThan(end.hung, start.hung, "обычная отправка действительно зависала")
+        XCTAssertEqual(end.hung, start.hung, "зависающий способ не использовался")
         XCTAssertGreaterThan(end.dropped, start.dropped, "обрыв посреди кусков был")
         // каждый принятый кусок записан один раз: 27 МБ фото и чуть-чуть списков
         XCTAssertLessThan(end.bytes - start.bytes, 27_200_000, "каждый байт записан один раз, после обрыва отправка не начиналась сначала")

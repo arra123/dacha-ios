@@ -291,3 +291,23 @@ struct VideoProblem: View {
         }
     }
 }
+
+/// Фонарик во время съёмки. ARKit держит камеру сам, но вспышкой управлять можно.
+@MainActor
+final class Torch: ObservableObject {
+    @Published private(set) var on = false
+    let available = AVCaptureDevice.default(for: .video)?.hasTorch ?? false
+
+    func toggle() { set(!on) }
+
+    func set(_ value: Bool) {
+        guard value != on || !value, let device = AVCaptureDevice.default(for: .video), device.hasTorch else { return }
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            // половина яркости: полная быстро греет телефон, и съёмка остановится
+            if value { try device.setTorchModeOn(level: 0.5) } else { device.torchMode = .off }
+            on = value
+        } catch { on = false }
+    }
+}

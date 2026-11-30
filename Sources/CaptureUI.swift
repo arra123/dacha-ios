@@ -122,6 +122,9 @@ struct CaptureChrome: View {
     let reference: (String) -> Void
     var undo: (() -> Void)?
     let done: () -> Void
+    @StateObject private var torch = Torch()
+    /// Для автотеста: в симуляторе вспышки нет.
+    private var hasTorch: Bool { torch.available || isUITest }
     @State private var naming = false
     @State private var typed = "К"
     @State private var pending: String?
@@ -133,6 +136,14 @@ struct CaptureChrome: View {
                 HStack(alignment: .top, spacing: 10) {
                     VStack(alignment: .leading, spacing: 10) {
                         CloseButton(label: "Закрыть съёмку", action: close)
+                        if hasTorch {
+                            Button { torch.toggle() } label: {
+                                Image(systemName: torch.on ? "flashlight.on.fill" : "flashlight.off.fill")
+                                    .font(.system(size: 20, weight: .semibold)).foregroundStyle(torch.on ? .black : .white)
+                                    .frame(width: 50, height: 50).background(torch.on ? Color.yellow : Color.black.opacity(0.62), in: Circle())
+                            }
+                            .accessibilityLabel(torch.on ? "Выключить фонарик" : "Включить фонарик")
+                        }
                         if let video { VideoBadge(video: video) }
                     }
                     Spacer(minLength: 0)
@@ -206,6 +217,7 @@ struct CaptureChrome: View {
             .padding(.horizontal, 14).padding(.bottom, 8)
             .dynamicTypeSize(...DynamicTypeSize.accessibility1)   // крупнее подсказка закрыла бы камеру
         }
+        .onDisappear { torch.set(false) }
         .alert("Номер метки", isPresented: $naming) {
             TextField("К1", text: $typed)
             Button("Дальше") {

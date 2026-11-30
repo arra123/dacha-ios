@@ -157,6 +157,12 @@ struct HomeScreen: View {
             case .outside: MeshScanScreen(saved: open)
             }
         }
+        // dacha://plot и dacha://room: съёмка с главной страницы сайта. Других действий по ссылке нет
+        .onOpenURL { url in
+            guard url.scheme == "dacha", Device.canScan, capture == nil else { return }
+            settings = false
+            if url.host == "plot" { capture = .outside } else if url.host == "room" { capture = .room }
+        }
         .sheet(isPresented: $settings) {
             SettingsScreen()
         }
