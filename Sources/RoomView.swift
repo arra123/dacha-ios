@@ -388,7 +388,7 @@ struct RoomScreen: View {
                 .safeAreaInset(edge: .top, spacing: 0) { sendingLine }
         } else if draft.lines.isEmpty {
             CaptureStatus(title: draft.layer == "terrain" ? "Участок снят" : "Съёмка готова",
-                          detail: [outbox.state(id) ?? "Всё отправлено", draft.warning].compactMap { $0 }.joined(separator: ". "))
+                          detail: outbox.problem(id) ?? outbox.state(id) ?? "Сохранено на сервере")
         } else {
             let extras = outbox.extras[id] ?? []
             let items = draft.lines + extras.map(\.body)

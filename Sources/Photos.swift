@@ -59,6 +59,8 @@ final class FrameRecorder: ObservableObject {
     private var previous: (pose: simd_float4x4, time: TimeInterval)?
     private var saved: simd_float4x4?
 
+    private lazy var screens = InterfaceShots(dir: dir)
+
     /// Сколько метров прошёл человек.
     @Published private(set) var walked = 0.0
 
@@ -78,18 +80,20 @@ final class FrameRecorder: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        screens.start()
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        screens.stop()
         session = nil
     }
 
     /// Останавливает съёмку и ждёт, пока допишется последний кадр.
     func finish() async {
         stop()
-        while busy { try? await Task.sleep(for: .milliseconds(40)) }
+        while busy || screens.writing { try? await Task.sleep(for: .milliseconds(40)) }
     }
 
     private static func turn(_ a: simd_float4x4, _ b: simd_float4x4) -> Float {
@@ -102,7 +106,11 @@ final class FrameRecorder: ObservableObject {
         return simd_length(SIMD3(d.x, d.y, d.z))
     }
 
-    private func say(_ text: String) { if hint != text { hint = text } }
+    private func say(_ text: String) {
+        guard hint != text else { return }
+        hint = text
+        screens.soon()
+    }
 
     private var calm = SpeedHint()
 
@@ -113,6 +121,7 @@ final class FrameRecorder: ObservableObject {
     var paused = false {
         didSet {
             previous = nil
+            screens.paused = paused
             if paused { say("") }
         }
     }
@@ -255,6 +264,66 @@ private struct Shot: @unchecked Sendable {
             try file.write(contentsOf: line)
         }
     }
+}
+
+/// Снимки самого приложения во время съёмки: по ним потом видно, какие подсказки и ошибки были на экране.
+/// Имя это время по тем же часам, что у кадров видео: ui-<миллисекунды>.jpg.
+@MainActor
+final class InterfaceShots {
+    private let dir: URL
+    private var timer: Timer?
+    private var count = 0
+    private var last = 0.0
+    private(set) var writing = false
+    var paused = false
+
+    init(dir: URL) { self.dir = dir }
+
+    func start() {
+        guard timer == nil else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.take() }
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    /// Подсказка сменилась: ждём, пока она появится на экране, и снимаем, но не чаще раза в секунду.
+    func soon() {
+        guard timer != nil else { return }
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            if CACurrentMediaTime() - last > 1 { take() }
+        }
+    }
+
+    private func take() {
+        // съёмка важнее: горячий телефон не нагружаем, больше 700 снимков не делаем
+        let heat = ProcessInfo.processInfo.thermalState
+        guard timer != nil, !paused, !writing, count < 700, heat != .serious, heat != .critical,
+              UIApplication.shared.applicationState == .active,
+              let window = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return }
+        let now = CACurrentMediaTime()
+        last = now
+        count += 1
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.5
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+        let url = dir.appendingPathComponent("ui-\(Int(now * 1000)).jpg")
+        writing = true
+        Task.detached(priority: .utility) { [weak self] in
+            try? image.jpegData(compressionQuality: 0.5)?.write(to: url, options: .atomic)
+            await self?.wrote()
+        }
+    }
+
+    private func wrote() { writing = false }
 }
 
 enum PhotoPack {

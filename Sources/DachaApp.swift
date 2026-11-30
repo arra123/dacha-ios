@@ -212,7 +212,7 @@ struct RoomCard: View {
         if let sending = outbox.state(draft.id) { return (sending, false) }
         if outbox.reals.contains(draft.id) { return nil }
         if let answer = outbox.answers[draft.id] { return answer.hasPrefix("Нужно переснять") ? ("Нужно переснять", true) : nil }
-        return ("Обрабатывается", false)
+        return ("Сохранено на сервере", false)
     }
 
     var body: some View {
