@@ -219,6 +219,15 @@ final class DachaTests: XCTestCase {
         XCTAssertEqual(try Checksum.sha256(sample), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     }
 
+    func testPhotoLimitWarnsEarly() {
+        XCTAssertEqual(PhotoLimit(count: 799, limit: 1000).level, .fine)
+        XCTAssertEqual(PhotoLimit(count: 800, limit: 1000).level, .soon)
+        XCTAssertEqual(PhotoLimit(count: 999, limit: 1000).left, 1)
+        XCTAssertEqual(PhotoLimit(count: 1000, limit: 1000).level, .full)
+        XCTAssertEqual(PhotoLimit(count: 280, limit: 350).level, .soon)
+        XCTAssertEqual(PhotoLimit(count: 10, limit: 350).warning, "")
+    }
+
     func testSpeedHintIsRare() {
         var h = SpeedHint()
         XCTAssertEqual(h.bad("Медленнее", at: 0), "")

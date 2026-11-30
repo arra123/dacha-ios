@@ -21,6 +21,23 @@ struct FrameMeta: Codable {
     var depthH: Int?
 }
 
+/// Сколько фото снято и сколько ещё влезет в одну съёмку.
+struct PhotoLimit: Equatable {
+    enum Level { case fine, soon, full }
+    let count: Int, limit: Int
+
+    var left: Int { max(0, limit - count) }
+    /// Предупреждаем за пятую часть до конца: на участке это 200 фото, хватит спокойно закончить.
+    var level: Level { left == 0 ? .full : left * 5 <= limit ? .soon : .fine }
+    var warning: String {
+        switch level {
+        case .fine: ""
+        case .soon: "Осталось \(left) фото. Скоро заканчивай эту часть"
+        case .full: "Фото закончились. Нажми «Готово» и сними остальное новой съёмкой"
+        }
+    }
+}
+
 /// Предупреждение о скорости: только если плохо дольше полутора секунд, на две секунды и не чаще раза в 12 секунд.
 struct SpeedHint {
     private var since: TimeInterval?
@@ -154,7 +171,7 @@ final class FrameRecorder: ObservableObject {
         }
         guard count < limit else {
             cover(pose)
-            return say(outside ? "" : "Фото хватит. Обойди остальное и нажми «Готово»")   // на участке видео и лидар пишутся дальше
+            return say("")   // о лимите говорит отдельная плашка, видео и лидар пишутся дальше
         }
         // при быстром движении кадр смазан
         let dt = Float(time - before.time)

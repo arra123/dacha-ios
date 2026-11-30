@@ -54,6 +54,8 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Снять комнату"].isHittable)
         start.tap()
         wait(app.staticTexts["42 м"], "сколько пройдено")
+        XCTAssertTrue(app.descendants(matching: .any)["Фото 850 из 1000"].exists, "счётчик фото")
+        XCTAssertTrue(app.descendants(matching: .any)["photo-limit"].exists, "предупреждение о лимите")
         XCTAssertTrue(app.buttons["Готово"].isHittable)
         app.buttons["Включить фонарик"].tap()
         shot("10-участок")

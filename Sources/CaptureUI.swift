@@ -107,11 +107,45 @@ struct Crosshair: View {
     }
 }
 
+/// Счётчик виден всю съёмку, чтобы лимит не кончился неожиданно.
+struct PhotoBadge: View {
+    let photos: PhotoLimit
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "photo")
+            Text("\(photos.count) из \(photos.limit)").monospacedDigit()
+        }
+        .font(.subheadline.bold()).foregroundStyle(photos.level == .soon ? .black : .white)
+        .padding(.horizontal, 12).frame(height: 34)
+        .background(photos.level == .full ? Color.red : photos.level == .soon ? .yellow : .black.opacity(0.62), in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Фото \(photos.count) из \(photos.limit)")
+    }
+}
+
+/// Висит до конца съёмки и один раз вибрирует: сначала когда фото мало, потом когда они кончились.
+struct PhotoWarning: View {
+    let photos: PhotoLimit
+
+    var body: some View {
+        Label(photos.warning, systemImage: photos.level == .full ? "exclamationmark.triangle.fill" : "photo")
+            .font(.headline).foregroundStyle(photos.level == .full ? .white : .black)
+            .padding(12).background(photos.level == .full ? Color.red : .yellow, in: RoundedRectangle(cornerRadius: 14))
+            .accessibilityIdentifier("photo-limit")
+            .onAppear { UINotificationFeedbackGenerator().notificationOccurred(photos.level == .full ? .error : .warning) }
+            .onChange(of: photos.level) { _, level in
+                if level == .full { UINotificationFeedbackGenerator().notificationOccurred(.error) }
+            }
+    }
+}
+
 /// Всё, что лежит поверх камеры. Одинаково для комнаты, улицы и автотеста.
 struct CaptureChrome: View {
     let hint: String
     /// На участке вместо круга комнаты показываем, сколько пройдено.
     var walked: Double?
+    var photos: PhotoLimit?
     let coverage: Coverage
     var video: VideoRecorder?
     var items: [ItemBody] = []
@@ -143,6 +177,7 @@ struct CaptureChrome: View {
                         }
                         if let video { CaptureTools(video: video) }
                         if let video { VideoBadge(video: video) }
+                        if let photos { PhotoBadge(photos: photos) }
                     }
                     Spacer(minLength: 0)
                     if !items.isEmpty {
@@ -152,6 +187,7 @@ struct CaptureChrome: View {
                     }
                 }
                 Spacer()
+                if let photos, photos.level != .fine { PhotoWarning(photos: photos) }
                 if let low = battery.low {
                     Label("Заряд \(low)%. Заканчивай или подключи зарядку", systemImage: "battery.25percent").font(.headline).foregroundStyle(.black)
                         .padding(12).background(.yellow, in: RoundedRectangle(cornerRadius: 14))

@@ -441,7 +441,8 @@ struct LiveChrome: View {
         // постоянных советов нет: что ещё не снято, видно по кругу. Пишем, только когда есть что сказать
         let ready = !outside && recorder.coverage.complete ? "Всё снято, можно нажать «Готово»" : ""
         let hint = [pins.message, advice, recorder.hint].first { !$0.isEmpty } ?? ready
-        CaptureChrome(hint: hint, walked: outside ? recorder.walked : nil, coverage: recorder.coverage, video: video, items: items, points: pins.points.count + pins.marks.count,
+        CaptureChrome(hint: hint, walked: outside ? recorder.walked : nil,
+                      photos: PhotoLimit(count: recorder.count, limit: recorder.limit), coverage: recorder.coverage, video: video, items: items, points: pins.points.count + pins.marks.count,
                       close: close, mark: { pins.add($0) }, reference: { pins.addMark($0) },
                       undo: pins.canUndo ? { pins.undoLast() } : nil, done: done)
             .onReceive(paused) { if recorder.paused != $0 { recorder.paused = $0 } }   // издатель повторяет значение при каждом обновлении экрана
