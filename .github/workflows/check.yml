@@ -1,6 +1,12 @@
 name: check
 on:
   workflow_dispatch:
+    inputs:
+      mac:
+        description: Какой Mac
+        type: choice
+        options: [macos-26, macos-15]
+        default: macos-26
   push:
     branches: [main]
     paths-ignore: ['README.md']
@@ -8,7 +14,7 @@ permissions:
   contents: read
 jobs:
   compile:
-    runs-on: macos-15
+    runs-on: ${{ inputs.mac || 'macos-26' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
