@@ -188,7 +188,7 @@ final class ServerTests: XCTestCase {
         XCTAssertFalse(Uploader.refused(URLError(.networkConnectionLost)))
     }
 
-    private struct Stats: Decodable { let hung: Int; let dropped: Int; let chunks: Int }
+    private struct Stats: Decodable { let hung: Int; let dropped: Int; let chunks: Int; let bytes: Int }
 
     private func stats() async throws -> Stats {
         let (data, _) = try await URLSession.shared.data(from: account.invite!.base.appendingPathComponent("stats"))
@@ -219,7 +219,7 @@ final class ServerTests: XCTestCase {
         XCTAssertGreaterThan(end.hung, start.hung, "обычная отправка действительно зависала")
         XCTAssertGreaterThan(end.dropped, start.dropped, "обрыв посреди кусков был")
         // каждый принятый кусок записан один раз: 27 МБ фото и чуть-чуть списков
-        XCTAssertLessThan(end.chunks - start.chunks, 36, "после обрыва отправка не начиналась сначала")
+        XCTAssertLessThan(end.bytes - start.bytes, 27_200_000, "каждый байт записан один раз, после обрыва отправка не начиналась сначала")
         XCTAssertTrue(outbox.placed(draft.id))
     }
 

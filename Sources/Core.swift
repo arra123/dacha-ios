@@ -372,19 +372,26 @@ struct Soft<T: Decodable>: Decodable {
     init(from decoder: any Decoder) { value = try? T(from: decoder) }
 }
 
-/// Следит, что отправка двигается. Считаем только рекорд: если система раз за разом начинает файл сначала, это тоже зависание.
+/// Следит, что отправка идёт с нормальной скоростью. Считаем только рекорд: если система раз за разом
+/// начинает файл сначала или шлёт по капле, это тоже зависание.
 final class Stall: @unchecked Sendable {
     private let lock = NSLock()
+    private let size: Double
+    private let floor: Double
     private var best = 0.0
+    private var mark = 0.0
     private var quiet = 0.0
     private var hit = false
 
+    /// floor: сколько байт в секунду считаем минимальной скоростью.
+    init(size: Int, floor: Double = 30_000) {
+        self.size = Double(size)
+        self.floor = floor
+    }
+
     func moved(_ p: Double) {
         lock.lock()
-        if p > best + 0.001 {
-            best = p
-            quiet = 0
-        }
+        best = max(best, p)
         lock.unlock()
     }
 
@@ -392,12 +399,39 @@ final class Stall: @unchecked Sendable {
     func waited(_ seconds: Double, limit: Double) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        quiet += seconds
-        if quiet >= limit { hit = true }
+        if best >= 0.999 {
+            // всё передано, ждём только ответ сервера
+            quiet += seconds / 3
+        } else { quiet += seconds }
+        if quiet >= limit {
+            if best < 0.999, (best - mark) * size >= floor * limit {
+                mark = best
+                quiet = 0
+            } else { hit = true }
+        }
         return hit
     }
 
     var stuck: Bool { lock.lock(); defer { lock.unlock() }; return hit }
+}
+
+/// Кусками отправляем по одному файлу: на слабой связи несколько сразу только мешают друг другу.
+actor Turn {
+    static let shared = Turn()
+    private var busy = false
+    private var queue: [CheckedContinuation<Void, Never>] = []
+
+    func take() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { queue.append($0) }
+    }
+
+    func give() {
+        if queue.isEmpty { busy = false } else { queue.removeFirst().resume() }
+    }
 }
 
 struct ChunkState: Decodable {
@@ -413,7 +447,8 @@ struct API {
     let author: String
 
     private static let session: URLSession = {
-        let c = URLSessionConfiguration.default
+        // без памяти между запусками: иначе iOS месяц помнит старый совет сервера ходить по HTTP/3
+        let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 60
         c.timeoutIntervalForResource = 6 * 3600
         c.urlCache = nil
@@ -549,7 +584,8 @@ struct API {
             return try await chunks(file, id: id, name: name, sum: sum, progress: progress)
         }
         let answer: Uploader.Answer
-        let stall = Stall(), patience = Self.patience
+        let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let stall = Stall(size: bytes), patience = Self.patience
         let watch = Task.detached {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
@@ -579,27 +615,33 @@ struct API {
 
     @MainActor private static var onScreen: Bool { UIApplication.shared.applicationState == .active }
 
-    /// Отправка кусками по 1 МБ. После обрыва или перезапуска продолжаем с того места, докуда сервер уже записал.
+    /// Отправка кусками, размер подбираем по скорости. После обрыва или перезапуска продолжаем с того места, докуда сервер уже записал.
     func chunks(_ file: URL, id: String, name: String, sum: String, progress: @escaping @Sendable (Double) -> Void) async throws {
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0 else { throw AppError("Файл для отправки пустой") }
         let base = [URLQueryItem(name: "id", value: id), URLQueryItem(name: "sha256", value: sum)]
+        await Turn.shared.take()
+        defer { Task { await Turn.shared.give() } }
         var state: ChunkState = try await get("api/chunk", query: base)
         let reader = try FileHandle(forReadingFrom: file)
         defer { try? reader.close() }
-        var fails = 0
+        var fails = 0, step = 256_000
         while !state.done {
             try Task.checkCancellation()
             progress(Double(state.have) / Double(size))
             do {
                 try reader.seek(toOffset: UInt64(min(state.have, size)))
-                let data = try reader.read(upToCount: 1_000_000) ?? Data()
+                let data = try reader.read(upToCount: step) ?? Data()
                 let r = try request("api/chunk", "POST", query: base + [
                     URLQueryItem(name: "name", value: name), URLQueryItem(name: "size", value: String(size)),
                     URLQueryItem(name: "offset", value: String(state.have)),
                 ])
+                let began = Date()
                 let (body, response) = try await Self.session.upload(for: r, from: data)
                 try check(body, response)
+                // быстро: берём больше, медленно: меньше, чтобы обрыв стоил дёшево
+                let took = Date().timeIntervalSince(began)
+                if took < 3 { step = min(2_000_000, step * 2) } else if took > 15 { step = max(32_000, step / 2) }
                 let next = try JSONDecoder().decode(ChunkState.self, from: body)
                 if !next.done, next.have <= state.have { throw AppError("Сервер не принял часть файла", status: 503) }
                 state = next
@@ -608,7 +650,8 @@ struct API {
                 // короткий обрыв или занятый сервер: ждём и узнаём у сервера, что уже записано
                 let retry = error is URLError || (error as? AppError)?.status == 503 || (error as? AppError)?.status == 502
                 fails += 1
-                guard retry, fails < 6 else { throw error }
+                step = max(32_000, step / 4)
+                guard retry, fails < 8 else { throw error }
                 try await Task.sleep(for: .seconds(min(8, fails * 2)))
                 if let now: ChunkState = try? await get("api/chunk", query: base) { state = now }
             }

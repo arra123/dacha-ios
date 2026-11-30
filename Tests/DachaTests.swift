@@ -220,16 +220,26 @@ final class DachaTests: XCTestCase {
     }
 
     func testStallCountsOnlyNewProgress() {
-        let s = Stall()
+        let s = Stall(size: 26_000_000)
         s.moved(0.3)
         XCTAssertFalse(s.waited(3, limit: 5))
+        XCTAssertFalse(s.waited(3, limit: 5), "за первые секунды передано много")
         s.moved(0.1)   // система начала файл сначала, это не движение
+        XCTAssertFalse(s.waited(3, limit: 5))
         XCTAssertTrue(s.waited(3, limit: 5))
         XCTAssertTrue(s.stuck)
-        let moving = Stall()
-        for n in 1...20 {
-            moving.moved(Double(n) / 20)
-            XCTAssertFalse(moving.waited(3, limit: 5))
+        // так было на телефоне: 16 КБ за 25 секунд, прогресс есть, но файл не дойдёт никогда
+        let slow = Stall(size: 26_000_000)
+        var caught = false
+        for n in 1...25 {
+            slow.moved(Double(n) * 650 / 26_000_000)
+            caught = slow.waited(1, limit: 25)
+        }
+        XCTAssertTrue(caught)
+        let moving = Stall(size: 26_000_000)
+        for n in 1...60 {
+            moving.moved(Double(n) * 60_000 / 26_000_000)
+            XCTAssertFalse(moving.waited(1, limit: 25))
         }
     }
 

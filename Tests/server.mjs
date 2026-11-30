@@ -10,7 +10,7 @@ fs.mkdirSync(dir, { recursive: true });
 fs.writeFileSync(path.join(dir, 'access-key'), key);
 const files = new Map(), parts = new Map(), items = new Map(), inbox = [], ops = new Set(), dropped = new Set();
 let rev = 0;
-const stats = { hung: 0, dropped: 0, chunks: 0 };
+const stats = { hung: 0, dropped: 0, chunks: 0, bytes: 0 };
 const body = async (req) => { const list = []; for await (const b of req) list.push(b); return Buffer.concat(list); };
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 
@@ -38,7 +38,7 @@ http.createServer(async (req, res) => {
       const got = await body(req), total = Number(q('size'));
       if (old) return send(200, { done: true, have: old.size, sha256: old.sha256 });
       if (Number(q('offset')) !== have() || !got.length) return send(200, { done: false, have: have() });
-      stats.chunks += 1;
+      stats.chunks += 1; stats.bytes += got.length;
       parts.set(at, Buffer.concat([parts.get(at) ?? Buffer.alloc(0), got]));
       if (have() < total) return send(200, { done: false, have: have() });
       const all = parts.get(at); parts.delete(at);
