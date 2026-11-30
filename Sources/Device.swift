@@ -10,7 +10,7 @@ import SwiftUI
 enum Device {
     static var canScan: Bool {
         let mesh = MeshModel.supported
-        return RoomCaptureSession.isSupported && mesh
+        return mesh
     }
 }
 
@@ -41,10 +41,6 @@ enum RoomBuild {
     }
 }
 
-/// Данные RoomPlan только читаем, поэтому их можно кодировать в фоне.
-private struct Boxed: @unchecked Sendable { let value: CapturedRoomData }
-
-/// Без доступа к камере показываем понятный экран, а не пустую съёмку.
 struct CameraBlocked: View {
     var what = "камере"
     var name = "Камера"
@@ -94,6 +90,11 @@ final class MeshModel: NSObject, ObservableObject {
     /// Человек сам выбрал «Удалить съёмку». Во всех других случаях снятое остаётся.
     var discard = false
 
+    /// Участок или комната. У участка голос обязателен, кадры реже и их больше.
+    let outside: Bool
+
+    init(outside: Bool) { self.outside = outside }
+
     static var supported: Bool { ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) }
 
     func start(_ drafts: Drafts) {
@@ -103,13 +104,14 @@ final class MeshModel: NSObject, ObservableObject {
         Task {
             guard await AVCaptureDevice.requestAccess(for: .video) else { return blocked = true }
             // на участке голос обязателен: по нему потом строим план
-            guard await VideoRecorder.askMicrophone() else { return noVoice = true }
+            let voice = await VideoRecorder.askMicrophone()
+            guard voice || !outside else { return noVoice = true }
             if started, phase == .scanning { run(drafts) }
         }
     }
 
     private func draftNow() -> ScanDraft {
-        ScanDraft(id: id, title: scanTitle("Участок"), layer: "terrain", created: created,
+        ScanDraft(id: id, title: scanTitle(outside ? "Участок" : "Комната"), layer: outside ? "terrain" : "scan", created: created,
                   marks: pins.savedMarks, lines: pins.savedLines, warning: reason)
     }
 
@@ -140,7 +142,7 @@ final class MeshModel: NSObject, ObservableObject {
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { config.frameSemantics.insert(.sceneDepth) }
         view.debugOptions.insert(.showSceneUnderstanding)
         view.session.run(config, options: [.resetTracking, .removeExistingAnchors, .resetSceneReconstruction])
-        let recorder = FrameRecorder(dir: drafts.photos(id), outside: true)
+        let recorder = FrameRecorder(dir: drafts.photos(id), outside: outside)
         recorder.start(view.session)
         let video = VideoRecorder(dir: drafts.video(id))
         video.start(view.session)
@@ -390,17 +392,22 @@ struct MeshContainer: UIViewRepresentable {
 
 struct MeshScanScreen: View {
     let saved: (String) -> Void
-    @StateObject private var model = MeshModel()
+    @StateObject private var model: MeshModel
     @EnvironmentObject private var drafts: Drafts
     @Environment(\.dismiss) private var dismiss
     @State private var leaving = false
+
+    init(saved: @escaping (String) -> Void, outside: Bool = true) {
+        self.saved = saved
+        _model = StateObject(wrappedValue: MeshModel(outside: outside))
+    }
 
     var body: some View {
         ZStack {
             MeshContainer(model: model).ignoresSafeArea()
             if model.phase == .scanning, let recorder = model.recorder {
                 LiveChrome(recorder: recorder, video: model.video, pins: model.pins, items: [],
-                           advice: model.notice, outside: true, close: { leaving = true }) { finish() }
+                           advice: model.notice, outside: model.outside, close: { leaving = true }) { finish() }
             } else if model.blocked {
                 CameraBlocked { dismiss() }
             } else if model.noVoice {
@@ -456,298 +463,17 @@ struct LiveChrome: View {
     }
 }
 
-// MARK: - Комнаты (RoomPlan)
+// MARK: - Комната
 
-/// Одна комната: один скан со своей системой координат и своими метками. Комнаты сводим только по меткам.
-/// Общая ARSession и StructureBuilder могут сдвинуть начало координат, поэтому без проверки на iPhone их не используем.
-@MainActor
-final class RoomModel: NSObject, ObservableObject {
-    enum Phase { case scanning, stopping, saved, failed, closed }
-
-    @Published private(set) var phase: Phase = .scanning
-    @Published private(set) var notice = ""
-    @Published private(set) var draft: ScanDraft?
-    let pins = Pins()
-    let arSession = ARSession()
-    private(set) lazy var view: RoomCaptureView = {
-        let v = RoomCaptureView(frame: .zero, arSession: arSession)
-        v.captureSession.delegate = self
-        v.isModelEnabled = false   // вместо макета RoomPlan показываем план с сантиметрами
-        return v
-    }()
-    private var started = false
-    @Published private(set) var liveItems: [ItemBody] = []
-    private var liveAt = Date.distantPast
-    private var unsaved: CapturedRoomData?
-    private var storing = false
-    private var meshJob: Task<Void?, Never>?
-    private let id = newID()
-    private let created = Date()
-    @Published private(set) var recorder: FrameRecorder?
-    private(set) var video: VideoRecorder?
-    private var drafts: Drafts?
-    private var warning: String?
-    private var time: BackgroundTime?
-    private var awake = false
-    /// Подсказка самого RoomPlan важнее нашей.
-    @Published private(set) var coach = ""
-    @Published private(set) var blocked = false
-    /// Сохранение затянулось: показываем выход, запись при этом продолжается.
-    @Published private(set) var slow = false
-    /// Человек сам выбрал «Удалить съёмку». Во всех других случаях снятое остаётся.
-    var discard = false
-    /// Пока съёмка не записана, модель живёт и без своего экрана.
-    private static var alive: [String: RoomModel] = [:]
-
-    func start(_ drafts: Drafts) {
-        guard !started else { return }
-        started = true
-        self.drafts = drafts
-        Task {
-            guard await AVCaptureDevice.requestAccess(for: .video) else { return blocked = true }
-            _ = await VideoRecorder.askMicrophone()   // без микрофона видео будет без звука
-            if started, phase == .scanning { run(drafts) }
-        }
-    }
-
-    private func draftNow() -> ScanDraft {
-        ScanDraft(id: id, title: scanTitle("Комната"), layer: "scan", created: created,
-                  marks: pins.savedMarks, lines: pins.savedLines, warning: warning)
-    }
-
-    private func run(_ drafts: Drafts) {
-        drafts.hold(id)
-        drafts.checkpoint(draftNow())
-        pins.session = arSession
-        pins.onChange = { [weak self] in
-            guard let self else { return }
-            self.drafts?.checkpoint(self.draftNow())
-        }
-        view.captureSession.run(configuration: RoomCaptureSession.Configuration())
-        // кадры берём опросом: делегат ARSession нужен самому RoomPlan
-        let recorder = FrameRecorder(dir: drafts.photos(id))
-        recorder.start(arSession)
-        let video = VideoRecorder(dir: drafts.video(id))
-        video.start(arSession)
-        self.video = video
-        self.recorder = recorder
-        awake = true
-        Awake.on()
-    }
-
-    func finishRoom(_ reason: String = "") {
-        guard phase == .scanning, recorder != nil else { return }
-        if !reason.isEmpty { warning = reason }
-        settle()
-        view.captureSession.stop()
-    }
-
-    /// Всё, что нужно успеть до ответа RoomPlan: отметки на диск, сетка лидара, время в фоне.
-    private func settle() {
-        guard phase == .scanning else { return }
-        phase = .stopping
-        Self.alive[id] = self
-        if time == nil { time = BackgroundTime("save-room") }
-        recorder?.stop()
-        video?.stop()
-        pins.freeze()
-        drafts?.checkpoint(draftNow())
-        grabMesh()
-        Task {
-            try? await Task.sleep(for: .seconds(25))
-            if phase == .stopping { slow = true }
-            try? await Task.sleep(for: .seconds(95))
-            if phase == .stopping, unsaved == nil { await giveUp() }
-        }
-    }
-
-    /// RoomPlan так и не ответил: сохраняем фото, сетку и отметки.
-    private func giveUp() async {
-        await recorder?.finish()
-        await video?.finish()
-        _ = await meshJob?.value
-        guard phase == .stopping, unsaved == nil else { return }
-        warning = [warning, "Лидар не вернул готовую комнату, сохранены фото и отметки."].compactMap { $0 }.joined(separator: " ")
-        keep(draftNow())
-    }
-
-    func away() {
-        if phase == .scanning, recorder != nil, time == nil { time = BackgroundTime("save-room") }
-    }
-
-    func back() {
-        guard phase == .scanning else { return }
-        time?.end()
-        time = nil
-    }
-
-    func close() {
-        started = false
-        guard let recorder, let drafts else { return arSession.pause() }
-        if discard, phase != .saved {
-            let running = phase == .scanning, id = id
-            phase = .closed   // поздний ответ RoomPlan после удаления не обрабатываем
-            recorder.stop()
-            video?.stop()
-            if running { view.captureSession.stop() }
-            unsaved = nil
-            release()
-            let video = video
-            Task {
-                await recorder.finish()
-                await video?.finish()
-                drafts.remove(id)
-            }
-        } else if phase == .scanning {
-            finishRoom("Съёмка закрылась раньше времени.")
-        } else if phase == .failed {
-            release()   // фото, отметки и то, что успело записаться, остаются на диске
-        }
-    }
-
-    private func release() {
-        arSession.pause()
-        if awake { Awake.off() }
-        awake = false
-        drafts?.release(id)
-        time?.end()
-        time = nil
-        Self.alive[id] = nil
-    }
-
-    private var pace = SpeedHint()
-    private var nag: Task<Void, Never>?
-
-    /// RoomPlan просит «медленнее» на каждое движение. Показываем, только если просит долго.
-    fileprivate func advise(_ text: String) {
-        nag?.cancel()
-        guard text == "Медленнее" else {
-            if text.isEmpty { pace.good(at: CACurrentMediaTime()) }
-            if coach != text { coach = text }
-            return
-        }
-        nag = Task { [weak self] in
-            while !Task.isCancelled, let self {
-                let now = pace.bad(text, at: CACurrentMediaTime())
-                if coach != now { coach = now }
-                try? await Task.sleep(for: .milliseconds(300))
-            }
-        }
-    }
-
-    /// Если RoomPlan строит и сетку лидара, сохраняем её вместе с фото: она передаёт настоящую форму.
-    private func grabMesh() {
-        guard let drafts, let anchors = arSession.currentFrame?.anchors.compactMap({ $0 as? ARMeshAnchor }), !anchors.isEmpty else { return }
-        let target = drafts.photos(id).appendingPathComponent("mesh.ply")
-        meshJob = Task.detached(priority: .userInitiated) { try? PLY.write(anchors, to: target) }
-    }
-
-    fileprivate func show(_ items: [ItemBody]) {
-        guard phase == .scanning, Date().timeIntervalSince(liveAt) > 0.4 else { return }
-        liveAt = Date()
-        liveItems = items.filter { $0.kind == "box" }
-    }
-
-    fileprivate func received(_ data: CapturedRoomData, _ failure: String?) {
-        guard phase == .scanning || phase == .stopping else { return }
-        if let failure {
-            warning = [warning, "Съёмка остановилась: \(failure)"].compactMap { $0 }.joined(separator: " ")
-        }
-        unsaved = data
-        settle()   // если RoomPlan остановился сам
-        Task { await store() }
-    }
-
-    /// Исходные данные и готовую комнату сохраняем независимо: одно выручает, если не вышло другое.
-    func store() async {
-        guard let drafts, !storing, phase == .stopping || phase == .failed else { return }
-        guard let data = unsaved else {
-            if phase == .failed { keep(draftNow()) }   // RoomPlan данных не дал, сохраняем остальное
-            return
-        }
-        storing = true
-        defer { storing = false }
-        phase = .stopping
-        notice = warning ?? ""
-        await recorder?.finish()
-        await video?.finish()
-        _ = await meshJob?.value
-        guard phase == .stopping else { return }
-
-        var new = draftNow()
-        var problems: [String] = []
-        var rawSaved = false
-        let raw = drafts.file(id, "room.json"), usdz = drafts.file(id, "scan.usdz"), box = Boxed(value: data)
-        do {
-            try drafts.folder(id)
-            try await Task.detached(priority: .userInitiated) {
-                try RoomFile.encode(box.value).write(to: raw, options: .atomic)
-            }.value
-            rawSaved = true
-        } catch { problems.append("Исходные данные: \(explain(error))") }
-        // если сборка уронит приложение, при следующем запуске это будет уже вторая попытка
-        new.buildTries = 1
-        drafts.checkpoint(new)
-        do {
-            let room = try await RoomBuilder(options: [.beautifyObjects]).capturedRoom(from: data)
-            try? FileManager.default.removeItem(at: usdz)
-            try room.export(to: usdz)
-            new.lines = RoomItems.items(room) + new.lines
-            new.processed = true
-        } catch {
-            try? FileManager.default.removeItem(at: usdz)
-            // исходные данные на диске: сборку повторим позже, предупреждать рано
-            if !rawSaved { problems.append("Сборка: \(explain(error))") }
-        }
-        guard phase == .stopping else { return }
-        if new.processed != true, !problems.isEmpty {
-            new.warning = ([new.warning].compactMap { $0 } + problems).joined(separator: ". ")
-        }
-        keep(new)
-    }
-
-    private func keep(_ new: ScanDraft) {
-        guard let drafts else { return }
-        do {
-            try drafts.save(new)
-            unsaved = nil
-            draft = new
-            release()
-            phase = .saved
-        } catch {
-            notice = "Не записалось: \(explain(error)). Освободи место и нажми «Повторить»."
-            phase = .failed
-        }
-    }
+/// Комната снимается так же, как участок: сетка лидара, фото с глубиной, видео. Стены и окна по ним строят на ПК,
+/// телефон сам ничего не угадывает.
+struct RoomScanScreen: View {
+    let saved: (String) -> Void
+    var body: some View { MeshScanScreen(saved: saved, outside: false) }
 }
 
-extension RoomModel: RoomCaptureSessionDelegate {
-    nonisolated func captureSession(_ session: RoomCaptureSession, didProvide instruction: RoomCaptureSession.Instruction) {
-        let text: String
-        switch instruction {
-        case .moveCloseToWall: text = "Подойди ближе к стене"
-        case .moveAwayFromWall: text = "Отойди от стены"
-        case .slowDown: text = "Медленнее"
-        case .turnOnLight: text = "Включи свет"
-        case .lowTexture: text = "Наведи камеру на угол или предмет"
-        case .normal: text = ""
-        @unknown default: text = ""
-        }
-        Task { @MainActor in self.advise(text) }
-    }
+// MARK: - Комнаты, снятые старыми версиями (RoomPlan)
 
-    nonisolated func captureSession(_ session: RoomCaptureSession, didUpdate room: CapturedRoom) {
-        let items = RoomItems.items(room)
-        Task { @MainActor in self.show(items) }
-    }
-
-    nonisolated func captureSession(_ session: RoomCaptureSession, didEndWith data: CapturedRoomData, error: (any Error)?) {
-        let failure = error?.localizedDescription
-        Task { @MainActor in self.received(data, failure) }
-    }
-}
-
-/// Стены, проёмы и мебель как отдельные объекты.
 enum RoomItems {
     static func items(_ room: CapturedRoom) -> [ItemBody] {
         // RoomPlan толщину стен не измеряет: 10 см условные, об этом пишем в заметке
@@ -813,56 +539,6 @@ enum RoomItems {
         case .television: return "Телевизор"
         case .stairs: return "Лестница"
         @unknown default: return "Предмет"
-        }
-    }
-}
-
-struct RoomContainer: UIViewRepresentable {
-    let model: RoomModel
-    func makeUIView(context: Context) -> RoomCaptureView { model.view }
-    func updateUIView(_ view: RoomCaptureView, context: Context) {}
-}
-
-struct RoomScanScreen: View {
-    let saved: (String) -> Void
-    @StateObject private var model = RoomModel()
-    @EnvironmentObject private var drafts: Drafts
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scene
-    @State private var leaving = false
-
-    var body: some View {
-        ZStack {
-            RoomContainer(model: model).ignoresSafeArea()
-            if model.phase == .scanning, let recorder = model.recorder {
-                LiveChrome(recorder: recorder, video: model.video, pins: model.pins, items: model.liveItems, advice: model.coach,
-                           close: { leaving = true }) { model.finishRoom() }
-            } else if model.blocked {
-                CameraBlocked { dismiss() }
-            } else if model.phase == .failed {
-                CaptureStatus(title: "Съёмка не сохранилась", detail: model.notice, retry: { Task { await model.store() } },
-                              leaveTitle: "Выйти, фото и отметки останутся", leave: { dismiss() })
-            } else if model.phase == .stopping || model.phase == .saved {
-                CaptureStatus(title: "Сохраняю съёмку", detail: model.notice, busy: true,
-                              leaveTitle: "Выйти, запись продолжится", leave: model.slow ? { dismiss() } : nil)
-            }
-        }
-        .onAppear { model.start(drafts) }
-        .onDisappear { model.close() }
-        .onChange(of: scene) { _, phase in
-            switch phase {
-            case .background: model.finishRoom("Приложение свернули, съёмка сохранена до этого места.")
-            case .inactive: model.away()
-            case .active: model.back()
-            @unknown default: break
-            }
-        }
-        .onChange(of: model.phase) { _, phase in
-            if phase == .saved, let draft = model.draft { saved(draft.id) }
-        }
-        .confirmLeave($leaving) {
-            model.discard = true
-            dismiss()
         }
     }
 }

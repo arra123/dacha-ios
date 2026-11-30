@@ -574,6 +574,7 @@ struct API {
 
     /// Съёмки, для которых на ПК собрана реалистичная комната.
     func reals() async throws -> [String] { try await get("api/reals") }
+    func rooms() async throws -> [String] { try await get("api/scan-rooms") }
     func scans() async throws -> [String] { try await get("api/scans") }
     func names() async throws -> [String: String] { try await get("api/scan-names") }
     func openTasks() async throws -> Int { (try await get("api/tasks/count") as [String: Int])["open"] ?? 0 }
@@ -769,6 +770,8 @@ final class Outbox: ObservableObject {
     /// Ответы по съёмкам: номер съёмки → что сделано.
     @Published private(set) var answers: [String: String] = [:]
     @Published private(set) var reals = Set<String>()
+    /// Съёмки, у которых на сайте уже построены стены.
+    @Published private(set) var rooms = Set(UserDefaults.standard.stringArray(forKey: "rooms") ?? [])
     /// Названия с сайта: там съёмку могли переименовать.
     @Published private(set) var names = UserDefaults.standard.dictionary(forKey: "names") as? [String: String] ?? [:]
     /// Сколько заданий ждут ответа.
@@ -961,6 +964,10 @@ final class Outbox: ObservableObject {
         guard !isUITest, let invite = account.invite else { return }
         let api = API(invite: invite, author: account.name)
         if let ready = try? await api.reals(), Set(ready) != reals { reals = Set(ready) }
+        if let ready = try? await api.rooms(), Set(ready) != rooms {
+            rooms = Set(ready)
+            UserDefaults.standard.set(ready, forKey: "rooms")
+        }
         if let open = try? await api.openTasks(), open != tasks {
             tasks = open
             UserDefaults.standard.set(open, forKey: "tasks")

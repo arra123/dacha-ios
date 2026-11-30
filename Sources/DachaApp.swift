@@ -229,7 +229,7 @@ struct RoomCard: View {
         if draft.queued != true { return (drafts.errors[draft.id] == nil ? "Нужно собрать" : "Ошибка", true) }
         if let problem = outbox.problem(draft.id) { return (problem, true) }
         if let sending = outbox.state(draft.id) { return (sending, false) }
-        if outbox.reals.contains(draft.id) { return nil }
+        if outbox.reals.contains(draft.id) || outbox.rooms.contains(draft.id) { return nil }
         if let answer = outbox.answers[draft.id] { return answer.hasPrefix("Нужно переснять") ? ("Нужно переснять", true) : nil }
         return ("Сохранено на сервере", false)
     }

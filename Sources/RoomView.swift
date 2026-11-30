@@ -376,7 +376,7 @@ struct RoomScreen: View {
     /// Комната уже на сайте: открываем её во весь экран.
     private func onSite(_ draft: ScanDraft) -> Bool {
         account.invite != nil && !isUITest && !offline && outbox.placed(id) && !drafts.working.contains(id) && draft.queued == true
-            && draft.lines.contains { $0.layer == "walls" && $0.kind == "box" }
+            && (outbox.rooms.contains(id) || draft.lines.contains { $0.layer == "walls" && $0.kind == "box" })
     }
 
     @ViewBuilder

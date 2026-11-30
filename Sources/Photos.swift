@@ -86,7 +86,7 @@ final class FrameRecorder: ObservableObject {
     init(dir: URL, outside: Bool = false) {
         self.dir = dir
         self.outside = outside
-        limit = outside ? 1000 : 350
+        limit = outside ? 1000 : 600   // комнату и окна строим по фото: снимаем чаще и с запасом
     }
 
     func start(_ session: ARSession) {
@@ -182,7 +182,7 @@ final class FrameRecorder: ObservableObject {
         }
         calm.good(at: time)
         // чем больше снято, тем реже кадры: на долгий обход тоже должно хватить
-        let k: Float = outside ? (count < 500 ? 2.5 : 4) : count < 120 ? 1 : count < 220 ? 1.6 : 2.5
+        let k: Float = outside ? (count < 500 ? 2.5 : 4) : count < 300 ? 1 : count < 450 ? 1.6 : 2.5
         if let saved, Self.shift(saved, pose) < 0.1 * k, Self.turn(saved, pose) < 8 * k { return say("") }
         if number % 20 == 0, let free = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage, free < 1_500_000_000 {
