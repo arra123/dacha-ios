@@ -565,10 +565,10 @@ struct API {
                 stall.moved(p)
                 progress(p)
             }
-        } catch let error as URLError where Uploader.refused(error) || stall.stuck {
-            // система отказала или фоновая отправка зависла: отправляем кусками, пока приложение открыто
+        } catch let error as URLError where Uploader.refused(error) || stall.stuck || error.code == .cancelled {
+            // система отказала, отменила отправку (приложение закрывали) или зависла: отправляем кусками, пока приложение открыто
             watch.cancel()
-            if !stall.stuck { Uploader.broken = true }
+            if Uploader.refused(error) { Uploader.broken = true }
             return try await chunks(file, id: id, name: name, sum: sum, progress: progress)
         }
         try check(answer.data, status: answer.status)
