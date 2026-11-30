@@ -110,6 +110,8 @@ struct Crosshair: View {
 /// Всё, что лежит поверх камеры. Одинаково для комнаты, улицы и автотеста.
 struct CaptureChrome: View {
     let hint: String
+    /// На участке вместо круга комнаты показываем, сколько пройдено.
+    var walked: Double?
     let coverage: Coverage
     var video: VideoRecorder?
     var items: [ItemBody] = []
@@ -141,6 +143,7 @@ struct CaptureChrome: View {
                     }
                 }
                 Spacer()
+                if let video { VideoProblem(video: video) }
                 Text(hint).font(.title3.bold()).multilineTextAlignment(.center)
                     .padding(.horizontal, 16).padding(.vertical, 11)
                     .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 14))
@@ -157,7 +160,15 @@ struct CaptureChrome: View {
                     .controlSize(.large)
                 }
                 HStack {
-                    CoverageRing(coverage: coverage).frame(maxWidth: .infinity)
+                    Group {
+                        if let walked {
+                            VStack(spacing: 2) {
+                                Text("\(Int(walked)) м").font(.title3.bold()).monospacedDigit()
+                                Text("Пройдено").font(.caption.bold())
+                            }
+                        } else { CoverageRing(coverage: coverage) }
+                    }
+                    .frame(maxWidth: .infinity)
                     Button(action: done) {
                         Text("Готово").font(.headline).foregroundStyle(.black).lineLimit(1).minimumScaleFactor(0.7)
                             .frame(width: 124, height: 58).background(.white, in: Capsule())

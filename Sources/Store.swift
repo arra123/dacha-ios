@@ -199,7 +199,7 @@ final class Drafts: ObservableObject {
         if !extra.isEmpty, !outbox.notes.contains(where: { $0.id == "\(id)-photos" }) {
             let folder = file(id, "packs")
             let packs = try await Task.detached(priority: .userInitiated) { try PhotoPack.split(photos, to: folder) }.value
-            let text = "Съёмка: \(draft.title). Фото: \(count). Частей архива: \(packs.count). "
+            let text = (draft.layer == "terrain" ? "Участок. " : "") + "Съёмка: \(draft.title). Фото: \(count). Частей архива: \(packs.count). "
                 + (scan == nil ? "Без скана." : "Скан: \(id). Система координат у фото и скана общая.")
                 + (draft.warning.map { " Предупреждение: \($0)" } ?? "")
             try outbox.addNote(id: "\(id)-photos", title: draft.title, text: text, packs: packs)

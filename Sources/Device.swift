@@ -45,10 +45,12 @@ private struct Boxed: @unchecked Sendable { let value: CapturedRoomData }
 
 /// Без доступа к камере показываем понятный экран, а не пустую съёмку.
 struct CameraBlocked: View {
+    var what = "камере"
+    var name = "Камера"
     let close: () -> Void
 
     var body: some View {
-        CaptureStatus(title: "Нет доступа к камере", detail: "Открой настройки и включи «Камера»", leave: close)
+        CaptureStatus(title: "Нет доступа к \(what)", detail: "Открой настройки и включи «\(name)»", leave: close)
             .overlay(alignment: .bottom) {
                 Button("Открыть настройки") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
@@ -77,6 +79,10 @@ final class MeshModel: NSObject, ObservableObject {
     @Published private(set) var recorder: FrameRecorder?
     private(set) var video: VideoRecorder?
     @Published private(set) var blocked = false
+    @Published private(set) var noVoice = false
+    private var saver: Timer?
+    private var saving = false
+    private var lowMemory: (any NSObjectProtocol)?
     private var drafts: Drafts?
     private var time: BackgroundTime?
     private var reason: String?
@@ -91,13 +97,14 @@ final class MeshModel: NSObject, ObservableObject {
         self.drafts = drafts
         Task {
             guard await AVCaptureDevice.requestAccess(for: .video) else { return blocked = true }
-            _ = await VideoRecorder.askMicrophone()   // без микрофона видео будет без звука
+            // на участке голос обязателен: по нему потом строим план
+            guard await VideoRecorder.askMicrophone() else { return noVoice = true }
             if started, phase == .scanning { run(drafts) }
         }
     }
 
     private func draftNow() -> ScanDraft {
-        ScanDraft(id: id, title: scanTitle("Улица"), layer: "terrain", created: created,
+        ScanDraft(id: id, title: scanTitle("Участок"), layer: "terrain", created: created,
                   marks: pins.savedMarks, lines: pins.savedLines, warning: reason)
     }
 
@@ -128,16 +135,47 @@ final class MeshModel: NSObject, ObservableObject {
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { config.frameSemantics.insert(.sceneDepth) }
         view.debugOptions.insert(.showSceneUnderstanding)
         view.session.run(config, options: [.resetTracking, .removeExistingAnchors, .resetSceneReconstruction])
-        let recorder = FrameRecorder(dir: drafts.photos(id))
+        let recorder = FrameRecorder(dir: drafts.photos(id), outside: true)
         recorder.start(view.session)
         let video = VideoRecorder(dir: drafts.video(id))
         video.start(view.session)
         self.video = video
         self.recorder = recorder
         Awake.on()
+        // сетку пишем на диск по ходу съёмки: после вылета останется почти всё
+        saver = Timer.scheduledTimer(withTimeInterval: 90, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.saveMesh() }
+        }
+        lowMemory = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.capture("У телефона кончается память. Снятое сохранено, остальное сними новой частью.") }
+        }
+    }
+
+    private func saveMesh() {
+        guard phase == .scanning, !saving, let drafts,
+              let anchors = view.session.currentFrame?.anchors.compactMap({ $0 as? ARMeshAnchor }), !anchors.isEmpty,
+              let target = try? drafts.meshFile(draftNow()) else { return }
+        saving = true
+        let box = Meshes(list: anchors)
+        Task {
+            await Task.detached(priority: .utility) { try? PLY.write(box.list, to: target) }.value
+            saving = false
+        }
+    }
+
+    /// Готовые куски сетки только читаем.
+    private struct Meshes: @unchecked Sendable { let list: [ARMeshAnchor] }
+
+    private func calm() {
+        saver?.invalidate()
+        saver = nil
+        if let lowMemory { NotificationCenter.default.removeObserver(lowMemory) }
+        lowMemory = nil
     }
 
     func close() {
+        calm()
         let running = recorder != nil
         recorder?.stop()
         video?.stop()
@@ -163,6 +201,7 @@ final class MeshModel: NSObject, ObservableObject {
     /// Запоминаем сетку и метки до паузы. Продолжать после этого нельзя: координаты могут сместиться.
     private func capture(_ reason: String) {
         guard phase == .scanning else { return }
+        calm()
         recorder?.stop()
         video?.stop()
         pins.freeze()
@@ -188,7 +227,8 @@ final class MeshModel: NSObject, ObservableObject {
     func save(drafts: Drafts) async {
         if phase == .scanning {
             let ready = view.session.currentFrame?.anchors.contains { $0 is ARMeshAnchor } ?? false
-            guard ready else {
+            // без сетки сохраняем то, что есть: видео и голос тоже ценные
+            guard ready || (video?.seconds ?? 0) > 5 else {
                 notice = "Сетки пока нет: обведи телефоном поверхность"
                 return
             }
@@ -199,11 +239,12 @@ final class MeshModel: NSObject, ObservableObject {
         do {
             await recorder?.finish()
             await video?.finish()
+            while saving { try? await Task.sleep(for: .milliseconds(100)) }   // два файла сетки одновременно не пишем
             let new = draftNow(), anchors = captured
             if !anchors.isEmpty {
                 let target = try drafts.meshFile(new)
                 try await Task.detached(priority: .userInitiated) { try PLY.write(anchors, to: target) }.value
-            } else if (recorder?.count ?? 0) == 0 { throw AppError("Сохранять нечего: ничего не снято") }
+            } else if (recorder?.count ?? 0) == 0, !VideoPack.exists(drafts.video(id)) { throw AppError("Сохранять нечего: ничего не снято") }
             try drafts.save(new)
             captured = []
             drafts.release(id)
@@ -305,9 +346,11 @@ struct MeshScanScreen: View {
             MeshContainer(model: model).ignoresSafeArea()
             if model.phase == .scanning, let recorder = model.recorder {
                 LiveChrome(recorder: recorder, video: model.video, pins: model.pins, items: [],
-                           advice: model.notice, close: { leaving = true }) { finish() }
+                           advice: model.notice, outside: true, close: { leaving = true }) { finish() }
             } else if model.blocked {
                 CameraBlocked { dismiss() }
+            } else if model.noVoice {
+                CameraBlocked(what: "микрофону", name: "Микрофон") { dismiss() }
             } else if model.phase != .scanning {
                 CaptureStatus(title: model.phase == .stopped ? "Съёмка остановлена" : "Сохраняю", detail: model.notice,
                               busy: model.phase != .stopped, retry: model.phase == .stopped ? { finish() } : nil,
@@ -335,12 +378,14 @@ struct LiveChrome: View {
     @ObservedObject var pins: Pins
     let items: [ItemBody]
     let advice: String
+    var outside = false
     let close: () -> Void
     let done: () -> Void
 
     var body: some View {
-        let hint = [pins.message, advice, recorder.hint].first { !$0.isEmpty } ?? recorder.coverage.hint
-        CaptureChrome(hint: hint, coverage: recorder.coverage, video: video, items: items, points: pins.points.count + pins.marks.count,
+        let free = outside ? "Иди медленно и рассказывай, что вокруг" : recorder.coverage.hint
+        let hint = [pins.message, advice, recorder.hint].first { !$0.isEmpty } ?? free
+        CaptureChrome(hint: hint, walked: outside ? recorder.walked : nil, coverage: recorder.coverage, video: video, items: items, points: pins.points.count + pins.marks.count,
                       close: close, mark: { pins.add($0) }, reference: { pins.addMark($0) },
                       undo: pins.canUndo ? { pins.undoLast() } : nil, done: done)
             .onChange(of: pins.message) { _, text in

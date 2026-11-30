@@ -121,7 +121,7 @@ struct HomeScreen: View {
                         NavigationLink(value: draft.id) { RoomCard(draft: draft) }
                     }
                     if drafts.all.isEmpty {
-                        Text("Комнат пока нет").foregroundStyle(.secondary).padding(.top, 60)
+                        Text("Съёмок пока нет").foregroundStyle(.secondary).padding(.top, 60)
                     }
                 }
                 .buttonStyle(.plain).padding(16)
@@ -137,8 +137,12 @@ struct HomeScreen: View {
             .safeAreaInset(edge: .bottom) {
                 Group {
                     if Device.canScan {
-                        Button { capture = .room } label: { Label("Снять комнату", systemImage: "viewfinder") }
-                            .buttonStyle(BigButton())
+                        VStack(spacing: 8) {
+                            Button { capture = .outside } label: { Label("Снять участок", systemImage: "video.fill") }
+                                .buttonStyle(BigButton())
+                            Button { capture = .room } label: { Label("Снять комнату", systemImage: "viewfinder") }
+                                .buttonStyle(BigButton())
+                        }
                     } else {
                         Text("На этом iPhone нет лидара: снимать нельзя, но дом и комнаты можно смотреть")
                             .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
@@ -154,7 +158,7 @@ struct HomeScreen: View {
             }
         }
         .sheet(isPresented: $settings) {
-            SettingsScreen { settings = false; capture = .outside }
+            SettingsScreen()
         }
     }
 
@@ -211,7 +215,6 @@ struct RoomCard: View {
 }
 
 struct SettingsScreen: View {
-    let outside: () -> Void
     @EnvironmentObject private var account: Account
     @EnvironmentObject private var outbox: Outbox
     @Environment(\.dismiss) private var dismiss
@@ -221,7 +224,6 @@ struct SettingsScreen: View {
         NavigationStack {
             List {
                 Section {
-                    Button("Снять улицу", action: outside).disabled(!Device.canScan)
                     NavigationLink("Редактор и отправка файлов") { ModelScreen(simple: false) }
                 }
                 if let error = outbox.problems.first {

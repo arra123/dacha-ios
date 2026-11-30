@@ -24,7 +24,9 @@ struct FrameMeta: Codable {
 /// Сам выбирает резкие кадры с новых ракурсов и сразу пишет их на диск.
 @MainActor
 final class FrameRecorder: ObservableObject {
-    static let limit = 350
+    /// Комнату снимаем часто, участок большой: кадры реже, но их больше.
+    let limit: Int
+    private let outside: Bool
 
     @Published private(set) var count = 0
     @Published private(set) var hint = ""
@@ -37,7 +39,14 @@ final class FrameRecorder: ObservableObject {
     private var previous: (pose: simd_float4x4, time: TimeInterval)?
     private var saved: simd_float4x4?
 
-    init(dir: URL) { self.dir = dir }
+    /// Сколько метров прошёл человек.
+    @Published private(set) var walked = 0.0
+
+    init(dir: URL, outside: Bool = false) {
+        self.dir = dir
+        self.outside = outside
+        limit = outside ? 1000 : 350
+    }
 
     func start(_ session: ARSession) {
         guard timer == nil else { return }
@@ -88,22 +97,24 @@ final class FrameRecorder: ObservableObject {
             if previous == nil { previous = (pose, time) }
             return
         }
+        let step = Double(Self.shift(before.pose, pose))
+        if step > 0.03, step < 1 { walked += step }   // прыжок больше метра это сбой положения, а не шаг
         previous = (pose, time)
         var now = coverage
         now.look(pose)
         if abs(now.yaw - coverage.yaw) > 0.05 { coverage = now }
         guard case .normal = frame.camera.trackingState else { return say("Двигай телефон медленнее") }
-        guard count < Self.limit else {
+        guard count < limit else {
             cover(pose)
-            return say("Фото хватит. Обойди остальное и нажми «Готово»")
+            return say(outside ? "" : "Фото хватит. Обойди остальное и нажми «Готово»")   // на участке видео и лидар пишутся дальше
         }
         // при быстром движении кадр смазан
         let dt = Float(time - before.time)
-        guard Self.shift(before.pose, pose) / dt < 0.5, Self.turn(before.pose, pose) / dt < 40 else {
+        guard Self.shift(before.pose, pose) / dt < (outside ? 1.1 : 0.5), Self.turn(before.pose, pose) / dt < 40 else {
             return say("Двигай телефон медленнее")
         }
         // чем больше снято, тем реже кадры: на долгий обход тоже должно хватить
-        let k: Float = count < 120 ? 1 : count < 220 ? 1.6 : 2.5
+        let k: Float = outside ? (count < 500 ? 2.5 : 4) : count < 120 ? 1 : count < 220 ? 1.6 : 2.5
         if let saved, Self.shift(saved, pose) < 0.1 * k, Self.turn(saved, pose) < 8 * k { return say("") }
         if number % 20 == 0, let free = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage, free < 1_500_000_000 {

@@ -47,6 +47,21 @@ final class FlowTests: XCTestCase {
         XCTAssertTrue(start.isHittable)
     }
 
+    func testPlotCapture() {
+        let start = app.buttons["Снять участок"]
+        wait(start, "Снять участок")
+        XCTAssertTrue(start.isHittable)
+        XCTAssertTrue(app.buttons["Снять комнату"].isHittable)
+        start.tap()
+        wait(app.staticTexts["42 м"], "сколько пройдено")
+        XCTAssertTrue(app.buttons["Готово"].isHittable)
+        shot("10-участок")
+        app.buttons["Закрыть съёмку"].tap()
+        wait(app.alerts.buttons["Удалить съёмку"], "вопрос перед выходом")
+        app.alerts.buttons["Удалить съёмку"].tap()
+        wait(start, "главный экран")
+    }
+
     func testDoneOpensRoom() {
         app.buttons["Снять комнату"].tap()
         wait(app.buttons["Готово"], "Готово")
@@ -82,7 +97,7 @@ final class FlowTests: XCTestCase {
 
     func testSettingsAndHouse() {
         app.buttons["Настройки"].tap()
-        wait(app.buttons["Снять улицу"], "настройки")
+        wait(app.buttons["Редактор и отправка файлов"], "настройки")
         shot("09-настройки")
         app.buttons["Закрыть"].tap()
         wait(app.buttons["house"], "дом")

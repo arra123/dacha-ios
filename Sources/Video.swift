@@ -69,6 +69,8 @@ final class VideoRecorder: NSObject, ObservableObject {
     @Published private(set) var seconds = 0
     @Published private(set) var recording = false
     @Published private(set) var sound = false
+    /// Почему видео или звук не пишутся. Показываем сразу, а не после съёмки.
+    @Published private(set) var problem = ""
     private let dir: URL
     private weak var session: ARSession?
     private var link: CADisplayLink?
@@ -87,7 +89,7 @@ final class VideoRecorder: NSObject, ObservableObject {
 
     func start(_ session: ARSession) {
         guard link == nil, closing == nil else { return }
-        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) } catch { return }
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) } catch { return fail("Видео не пишется: \(error.localizedDescription)") }
         self.session = session
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 24, maximum: 30, preferred: 30)
@@ -96,7 +98,10 @@ final class VideoRecorder: NSObject, ObservableObject {
     }
 
     private func startAudio() {
-        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            problem = "Нет доступа к микрофону, голос не пишется"
+            return
+        }
         do {
             let system = AVAudioSession.sharedInstance()
             try system.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker])
@@ -106,11 +111,19 @@ final class VideoRecorder: NSObject, ObservableObject {
             let audio = try AVAudioRecorder(url: dir.appendingPathComponent(VideoPack.audio), settings: [
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64_000,
             ])
-            guard audio.record() else { return }
+            guard audio.record() else { throw AppError("запись не началась") }
             audioStart = CACurrentMediaTime()   // те же часы, что у кадров ARKit
             self.audio = audio
             sound = true
-        } catch { sound = false }
+        } catch {
+            sound = false
+            problem = "Голос не пишется: \(error.localizedDescription)"
+        }
+    }
+
+    private func fail(_ text: String) {
+        problem = text
+        stop()
     }
 
     private func saveInfo() {
@@ -125,15 +138,15 @@ final class VideoRecorder: NSObject, ObservableObject {
         ticks += 1
         // телефон перегрелся: пишем реже, чтобы лидару хватало сил
         let hot = ProcessInfo.processInfo.thermalState
-        if hot == .critical { return stop() }
+        if hot == .critical { return fail("Телефон перегрелся, видео остановилось. Нажми «Готово», остуди его и сними остальное новой частью") }
         if hot == .serious, ticks % 2 == 0 { return }
         if ticks % 150 == 1, let free = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage, free < 2_500_000_000 { return stop() }   // место важнее для фото
+            .volumeAvailableCapacityForImportantUsage, free < 2_500_000_000 { return fail("Кончается место, видео остановилось. Нажми «Готово» и освободи место") }
         let image = frame.capturedImage, time = frame.timestamp
         if file == nil {
             do {
                 file = try VideoFile(dir: dir, width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
-            } catch { return stop() }
+            } catch { return fail("Видео не пишется: \(error.localizedDescription)") }
             firstTime = time
             recording = true
             startAudio()
@@ -141,7 +154,13 @@ final class VideoRecorder: NSObject, ObservableObject {
         }
         guard let file else { return }
         lastTime = time
-        seconds = Int(time - (firstTime ?? time))
+        let now = Int(time - (firstTime ?? time))
+        if now != seconds { seconds = now }
+        // звонок или другая программа могли остановить запись голоса
+        if let audio, !audio.isRecording, sound {
+            sound = audio.record()
+            if !sound { problem = "Голос перестал писаться. Нажми «Готово» и сними остальное новой частью" }
+        }
         let pose = VideoPack.line(frame)
         busy = true
         let box = Frame(image: image)
@@ -149,7 +168,7 @@ final class VideoRecorder: NSObject, ObservableObject {
             let ok = file.append(box.image, time: time, pose: pose)
             Task { @MainActor in
                 self?.busy = false
-                if !ok { self?.stop() }
+                if !ok { self?.fail("Видео остановилось. Нажми «Готово» и сними остальное новой частью") }
             }
         }
     }
@@ -220,6 +239,9 @@ enum VideoPack {
         try? fm.removeItem(at: out)
         try fm.createDirectory(at: out, withIntermediateDirectories: true)
         var packs: [URL] = []
+        // сервер принимает до 200 частей: длинное видео режем крупнее
+        let size = (try? dir.appendingPathComponent(video).resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let limit = max(limit, min(25_000_000, size / 150 + 1))
         for name in [info, poses, audio, video] {
             guard let file = try? FileHandle(forReadingFrom: dir.appendingPathComponent(name)) else { continue }
             defer { try? file.close() }
@@ -255,6 +277,17 @@ struct VideoBadge: View {
             .padding(.horizontal, 12).frame(height: 34).background(.black.opacity(0.62), in: Capsule())
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(video.sound ? "Видео пишется со звуком" : "Видео пишется без звука")
+        }
+    }
+}
+
+struct VideoProblem: View {
+    @ObservedObject var video: VideoRecorder
+
+    var body: some View {
+        if !video.problem.isEmpty {
+            Label(video.problem, systemImage: "exclamationmark.triangle.fill").font(.headline).foregroundStyle(.white)
+                .padding(12).background(.red, in: RoundedRectangle(cornerRadius: 14))
         }
     }
 }

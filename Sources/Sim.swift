@@ -38,6 +38,16 @@ struct RoomScanScreen: View {
 
 struct MeshScanScreen: View {
     let saved: (String) -> Void
-    var body: some View { RoomScanScreen(saved: saved) }
+    @Environment(\.dismiss) private var dismiss
+    @State private var leaving = false
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [.cyan, .green], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
+            CaptureChrome(hint: "Иди медленно и рассказывай, что вокруг", walked: 42, coverage: Coverage(),
+                          close: { leaving = true }, mark: { _ in }, reference: { _ in }, done: { saved(Demo.room.id) })
+        }
+        .confirmLeave($leaving) { dismiss() }
+    }
 }
 #endif
