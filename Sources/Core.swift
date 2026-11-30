@@ -543,7 +543,8 @@ struct API {
         // часть уже начали отправлять кусками или фоновая отправка не работает: продолжаем кусками
         let begun: ChunkState? = try? await get("api/chunk", query: [URLQueryItem(name: "id", value: id), URLQueryItem(name: "sha256", value: sum)])
         let key = "\(invite.base.host ?? "")|\(id)"
-        if let begun, begun.done || (await Self.onScreen && (begun.have > 0 || Uploader.broken)) {
+        let visible = await Self.onScreen
+        if let begun, begun.done || (visible && (begun.have > 0 || Uploader.broken)) {
             if !begun.done { await Uploader.shared.abort(key) }
             return try await chunks(file, id: id, name: name, sum: sum, progress: progress)
         }
