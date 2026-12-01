@@ -68,6 +68,7 @@ final class MeshModel: NSObject, ObservableObject {
     @Published private(set) var draft: ScanDraft?
     let pins = Pins()
     let view = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
+    private lazy var show = MeshShow(view: view)
     private var shown: [UUID: AnchorEntity] = [:]
     private var captured: [ARMeshAnchor] = []
     private var started = false
@@ -128,7 +129,7 @@ final class MeshModel: NSObject, ObservableObject {
             guard let self else { return }
             let entity = AnchorEntity(anchor: anchor)
             entity.addChild(ModelEntity(mesh: .generateSphere(radius: isMark ? 0.03 : 0.015),
-                                        materials: [UnlitMaterial(color: isMark ? .systemPink : .systemBlue)]))
+                                        materials: [MeshShow.pin(isMark ? .systemPink : .systemBlue)]))
             self.view.scene.addAnchor(entity)
             self.shown[anchor.identifier] = entity
         }
@@ -140,8 +141,9 @@ final class MeshModel: NSObject, ObservableObject {
         config.sceneReconstruction = .mesh
         config.planeDetection = [.horizontal, .vertical]
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) { config.frameSemantics.insert(.sceneDepth) }
-        view.debugOptions.insert(.showSceneUnderstanding)
         view.session.run(config, options: [.resetTracking, .removeExistingAnchors, .resetSceneReconstruction])
+        // новую сетку сначала проверяем на коротких съёмках комнат, на участке остаётся сетка Apple
+        if outside { view.debugOptions.insert(.showSceneUnderstanding) } else { show.start(busy: { [weak self] in self?.saving ?? true }) }
         let recorder = FrameRecorder(dir: drafts.photos(id), outside: outside)
         recorder.start(view.session)
         let video = VideoRecorder(dir: drafts.video(id))
@@ -155,7 +157,10 @@ final class MeshModel: NSObject, ObservableObject {
         }
         lowMemory = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.rollMesh(urgent: true) }
+            MainActor.assumeIsolated {
+                self?.show.memoryWarning()   // сначала освобождаем память показа
+                self?.rollMesh(urgent: true)
+            }
         }
     }
 
@@ -215,6 +220,7 @@ final class MeshModel: NSObject, ObservableObject {
             // не записалось: ничего не сбрасываем, попробуем ещё раз
             guard saved, phase == .scanning else { return }
             part += 1
+            show.keep()
             view.session.run(config, options: [.resetSceneReconstruction])
         }
     }
@@ -239,6 +245,7 @@ final class MeshModel: NSObject, ObservableObject {
         guard running, let drafts else { return view.session.pause() }
         if discard {
             view.session.pause()
+            show.stop()
             let recorder = recorder, video = video, id = id
             Task {
                 await recorder?.finish()
@@ -262,6 +269,7 @@ final class MeshModel: NSObject, ObservableObject {
         pins.freeze()
         captured = meshes()
         view.session.pause()
+        show.stop()
         notice = reason
         if !reason.isEmpty { self.reason = reason }
         phase = .stopped
