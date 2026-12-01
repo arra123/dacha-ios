@@ -4,6 +4,8 @@ import simd
 /// Что уже снято: 12 направлений вокруг, верх и низ по четвертям.
 struct Coverage: Equatable {
     static let sectors = 12
+    /// Что чаще всего остаётся неснятым, когда камера уже осмотрела все стороны.
+    static let reminders = ["Кругом осмотрел. Проверь углы, пол и потолок", "Проёмы: сними обе боковые стороны и порог"]
     private(set) var seen = Set<Int>()
     private(set) var high = Set<Int>()
     private(set) var low = Set<Int>()
@@ -61,11 +63,12 @@ struct CoverageRing: View {
                     .stroke(coverage.seen.contains(n) ? Color.green : Color.white.opacity(0.4), lineWidth: 6)
             }
             .rotationEffect(.radians(-.pi / 2 - coverage.yaw))   // сверху то, куда смотрит камера
-            Text("\(Int(coverage.progress * 100))%").font(.footnote.bold()).monospacedDigit()
+            // без процентов: круг знает только, куда смотрела камера, а не что снято
+            Image(systemName: "arrow.triangle.2.circlepath.camera").font(.footnote.bold())
         }
         .frame(width: 58, height: 58)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Снято \(Int(coverage.progress * 100)) процентов")
+        .accessibilityLabel("Осмотрено сторон: \(coverage.seen.count) из \(Coverage.sectors)")
     }
 }
 

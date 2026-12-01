@@ -442,12 +442,12 @@ struct LiveChrome: View {
     var outside = false
     let close: () -> Void
     let done: () -> Void
+    @State private var note = ""
     private var paused: AnyPublisher<Bool, Never> { video?.$paused.eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher() }
 
     var body: some View {
         // постоянных советов нет: что ещё не снято, видно по кругу. Пишем, только когда есть что сказать
-        let ready = !outside && recorder.coverage.complete ? "Всё снято, можно нажать «Готово»" : ""
-        let hint = [pins.message, advice, recorder.hint].first { !$0.isEmpty } ?? ready
+        let hint = [pins.message, advice, recorder.hint].first { !$0.isEmpty } ?? note
         CaptureChrome(hint: hint, walked: outside ? recorder.walked : nil,
                       photos: PhotoLimit(count: recorder.count, limit: recorder.limit), coverage: recorder.coverage, video: video, items: items, points: pins.points.count + pins.marks.count,
                       close: close, mark: { pins.add($0) }, reference: { pins.addMark($0) },
@@ -458,6 +458,17 @@ struct LiveChrome: View {
                 Task {
                     try? await Task.sleep(for: .seconds(2.5))
                     if pins.message == text { pins.message = "" }
+                }
+            }
+            // камера осмотрела все стороны, но это не значит, что всё снято. Напоминаем один раз и убираем: нижнюю часть кадра не закрываем
+            .onChange(of: recorder.coverage.complete) { _, complete in
+                guard complete, !outside else { return }
+                Task {
+                    for text in Coverage.reminders {
+                        note = text
+                        try? await Task.sleep(for: .seconds(4))
+                    }
+                    note = ""
                 }
             }
     }
